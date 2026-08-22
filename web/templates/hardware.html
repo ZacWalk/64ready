@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}Hardware Simulator - Turbo8bit{% endblock %}
+{% block title %}Commodore 64 Hardware &amp; Bus Simulator | 64Ready{% endblock %}
 {% block description %}Explore the Commodore 64 motherboard and bus architecture. Interactive diagram of the 6510 CPU, VIC-II, SID, CIA chips, and memory.{% endblock %}
+{% block heading %}Commodore 64 Hardware and Bus Simulator{% endblock %}
 
 {% block extra_head %}
 <script type="importmap">
@@ -79,13 +80,12 @@
 </div>
 
 <!-- Information Section Below -->
-<div class="info-section-below hardware-info">
-    <h2>COMMODORE 64 HARDWARE</h2>
-    
-    <!-- Motherboard Reference Image -->
-    <div class="motherboard-section">
-        <p class="section-intro">The C64C motherboard with key chips labeled. The C64's architecture is elegantly simple yet powerful.</p>
-        <div class="motherboard-image-container">
+<section class="info-section-below hardware-info" aria-labelledby="hardware-guide">
+    <header class="guide-heading" data-reading="head">
+        <h2 id="hardware-guide">Commodore 64 hardware</h2>
+        <p>Locate the chips on the C64C motherboard, then use the reference below to see what each one does.</p>
+    </header>
+    <div class="motherboard-image-container">
             <picture>
                 <source srcset="{{ url_for('static', filename='C64Cmotherboard.annotated.webp') }}" type="image/webp">
                 <img src="{{ url_for('static', filename='C64Cmotherboard.annotated.png') }}"
@@ -93,14 +93,13 @@
                      class="motherboard-image"
                      width="2048" height="730" loading="lazy" decoding="async">
             </picture>
-        </div>
     </div>
-    
-    <h3 class="chip-section-title">CHIP REFERENCE</h3>
-    <div class="chip-grid">
-            <div class="chip-card">
+    <section class="guide-chapter" aria-labelledby="chip-reference">
+        <h3 id="chip-reference">Chip reference</h3>
+        <div class="chip-grid" data-reading="grid">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-cpu"></div>
-                <h3>CPU</h3>
+                <h4>CPU</h4>
                 <p>The brain of the C64. An enhanced 6502 with built-in I/O port for bank switching.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6510 / 8500</li>
@@ -110,9 +109,9 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-vic"></div>
-                <h3>VIC-II</h3>
+                <h4>VIC-II</h4>
                 <p>Handles all graphics: sprites, characters, bitmaps. Can steal bus cycles from CPU.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6569 / 8565 (PAL), 6567 / 8562 (NTSC)</li>
@@ -122,9 +121,9 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-sid"></div>
-                <h3>SID</h3>
+                <h4>SID</h4>
                 <p>The legendary sound chip that made C64 music famous worldwide.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6581 (12V) / 8580 (9V)</li>
@@ -134,9 +133,9 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-cia1"></div>
-                <h3>CIA 1</h3>
+                <h4>CIA 1</h4>
                 <p>Complex Interface Adapter handling keyboard scanning and joystick ports.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6526 / 8521</li>
@@ -146,9 +145,9 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-cia2"></div>
-                <h3>CIA 2</h3>
+                <h4>CIA 2</h4>
                 <p>Second CIA chip controlling serial bus, user port, and VIC bank selection.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6526 / 8521</li>
@@ -158,9 +157,9 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-mmu"></div>
-                <h3>PLA</h3>
+                <h4>PLA</h4>
                 <p>The Programmable Logic Array: the traffic controller that turns every address, plus the CPU's banking bits, into the chip select that makes ROM, RAM or one of the chips answer.</p>
                 <ul>
                     <li><span class="label">Part:</span> 906114-01 PLA / 252535-01 SuperPLA (C64C)</li>
@@ -170,9 +169,9 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-rom"></div>
-                <h3>ROM</h3>
+                <h4>ROM</h4>
                 <p>The KERNAL operating system and the BASIC interpreter, in one 16 KB chip on the C64C. The character shapes live in a separate 4 KB character ROM.</p>
                 <ul>
                     <li><span class="label">Part:</span> 251913-01 BASIC + KERNAL (C64C)</li>
@@ -182,12 +181,12 @@
                 </ul>
             </div>
             
-            <div class="chip-card">
+            <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-dual-container">
                     <div class="chip-3d-container chip-3d-small" id="chip-ram1"></div>
                     <div class="chip-3d-container chip-3d-small" id="chip-ram2"></div>
                 </div>
-                <h3>RAM</h3>
+                <h4>RAM</h4>
                 <p>Two 4464 chips (64K &times; 4 bits each) make 64 KB together: each stores four of the eight bits of every byte. The CPU and VIC-II take turns using them.</p>
                 <ul>
                     <li><span class="label">Part:</span> 4464 × 2 (C64C)</li>
@@ -197,8 +196,8 @@
                 </ul>
             </div>
         </div>
-    </div>
-</div>
+    </section>
+</section>
 {% endblock %}
 
 {% block extra_scripts %}

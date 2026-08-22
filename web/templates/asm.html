@@ -1,14 +1,16 @@
 {% extends "base.html" %}
-{% from "_c64_screen.html" import c64_screen %}
+{% from "_c64_screen.html" import c64_screen, lab_intro %}
 
-{% block title %}6502 Assembly - Turbo8bit{% endblock %}
+{% block title %}Online 6502 Assembler &amp; C64 Debugger | 64Ready{% endblock %}
 {% block description %}Write and run 6502/6510 assembly code in the browser. Learn C64 machine programming with an interactive assembler, debugger, and live register view.{% endblock %}
+{% block heading %}6502 Assembly Lab for the Commodore 64{% endblock %}
 
 {% block content %}
+{% block lab_intro_bar %}{{ lab_intro('Assembly lab', 'Run assembles and starts your program. Step follows it one instruction at a time.', 'Quick start', 'asm-quick-start') }}{% endblock %}
 {# games.html extends this page: it fills these blocks and sets lab_options #}
 <div class="c64-page" id="asmLab"{% block lab_options %}{% endblock %}>
     <!-- Emulator Panel -->
-    <div class="c64-emulator-column">
+    <div class="c64-emulator-column" id="lab-screen" tabindex="-1">
         <div class="c64-emulator-panel">
             {{ c64_screen() }}
 
@@ -90,7 +92,7 @@
     </div>
     
     <!-- Assembly Editor Panel -->
-    <div class="c64-editor-panel">
+    <div class="c64-editor-panel" id="lab-editor" tabindex="-1">
         <div class="panel-header">
             <h2>{% block editor_title %}ASSEMBLY SOURCE{% endblock %}</h2>
             <div class="sample-selector">
@@ -100,32 +102,52 @@
         </div>
         
         <div id="asm-editor"></div>
+        <a class="lab-output-link" href="#lab-screen">View C64 screen &uarr;</a>
     </div>
 </div>
 
 {% block lab_guide %}
 <!-- Assembly Quick Start Guide -->
-<div class="asm-quickstart">
-    <h2>6502 Assembly Quick Start</h2>
-    
-    <p>The 6502 is an 8-bit processor with three registers: <strong>A</strong> (accumulator), <strong>X</strong> and <strong>Y</strong> (index registers). Assembly instructions are 1-3 bytes.</p>
+<section class="info-section-below asm-quickstart" aria-labelledby="asm-quick-start">
+    <header class="guide-heading" data-reading="head">
+        <h2 id="asm-quick-start">6502 Assembly Quick Start</h2>
+        <p>Start with the accumulator (A) and the two index registers (X and Y). Each instruction takes one to three bytes.</p>
+        <nav class="guide-jumps" aria-label="Assembly quick start topics">
+            <a href="#asm-start">Getting started</a>
+            <a href="#asm-instructions">Instructions</a>
+            <a href="#asm-interrupts">Interrupts</a>
+        </nav>
+    </header>
 
-    <ul class="intro-list">
-        <li><strong>Run</strong> assembles your program and runs it at full speed, as if BASIC had called it with
-            <code class="asm-code">SYS</code>. Its final <code class="asm-code"><span class="mnemonic">RTS</span></code> returns to the READY prompt.</li>
-        <li><strong>Step</strong> runs one instruction and shows what changed: registers, flags, cycles and the bytes
-            in the memory viewer. Calls into the ROM, such as <code class="asm-code"><span class="mnemonic">JSR</span> <span class="number">$FFD2</span></code>, run as one step.</li>
-        <li><strong>Pause</strong> a running program, then <strong>Step</strong> from wherever it was.
-            <strong>Stop</strong> resets the C64 but keeps your source.</li>
-        <li>Syntax: labels with or without a colon, <code class="asm-code"><span class="mnemonic">ORG</span> <span class="number">$C000</span></code> or
-            <code class="asm-code">*=<span class="number">$C000</span></code>, constants like <code class="asm-code">SCREEN = <span class="number">$0400</span></code>,
-            expressions like <code class="asm-code">SCREEN+<span class="number">40</span>*<span class="number">2</span></code> and <code class="asm-code"><span class="mnemonic">JMP</span> *</code>,
-            and data with <code class="asm-code">BYTE</code>, <code class="asm-code">WORD</code>, <code class="asm-code">TEXT <span class="string">"HI"</span></code>.</li>
-    </ul>
-    
-    <div class="quickstart-columns">
-        <div class="quickstart-col">
-            <h3>Load &amp; Store</h3>
+    <section class="guide-chapter" aria-labelledby="asm-start">
+        <h3 id="asm-start">Getting started</h3>
+        <div class="info-columns" data-reading="grid">
+        <section class="info-column" data-reading="panel">
+            <h4>Run and step</h4>
+            <p><strong>Run</strong> assembles your program and runs it at full speed, as if BASIC had called it with
+                <code class="asm-code">SYS</code>. Its final <code class="asm-code"><span class="mnemonic">RTS</span></code> returns to the READY prompt.</p>
+            <p><strong>Step</strong> runs one instruction and shows what changed in the registers, flags, cycle count and memory.
+                Calls into ROM, such as <code class="asm-code"><span class="mnemonic">JSR</span> <span class="number">$FFD2</span></code>, run as one step.</p>
+            <p><strong>Pause</strong> to step from the current instruction. <strong>Stop</strong> resets the C64 but keeps your source.</p>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Source syntax</h4>
+            <ul>
+                <li><strong>Labels:</strong> A trailing colon is optional.</li>
+                <li><strong>Origin:</strong> <code class="asm-code"><span class="mnemonic">ORG</span> <span class="number">$C000</span></code> or <code class="asm-code">*=<span class="number">$C000</span></code>.</li>
+                <li><strong>Constants and expressions:</strong> <code class="asm-code">SCREEN = <span class="number">$0400</span></code>,
+                    <code class="asm-code">SCREEN+<span class="number">40</span>*<span class="number">2</span></code> or <code class="asm-code"><span class="mnemonic">JMP</span> *</code>.</li>
+                <li><strong>Data:</strong> <code class="asm-code">BYTE</code>, <code class="asm-code">WORD</code> or <code class="asm-code">TEXT <span class="string">"HI"</span></code>.</li>
+            </ul>
+        </section>
+        </div>
+    </section>
+
+    <section class="guide-chapter" aria-labelledby="asm-instructions">
+        <h3 id="asm-instructions">Instructions</h3>
+        <div class="info-columns" data-reading="grid">
+        <section class="info-column" data-reading="panel">
+            <h4>Load &amp; store</h4>
             <ul>
                 <li><code class="asm-code"><span class="mnemonic">LDA</span></code> — Load into A<br>
                     <code class="asm-code"><span class="mnemonic">LDA</span> <span class="number">#$05</span></code> <em>(immediate)</em><br>
@@ -134,7 +156,9 @@
                 <li><code class="asm-code"><span class="mnemonic">STA</span></code> / <code class="asm-code"><span class="mnemonic">STX</span></code> / <code class="asm-code"><span class="mnemonic">STY</span></code> — Store to memory</li>
             </ul>
             
-            <h3>Arithmetic</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Arithmetic</h4>
             <ul>
                 <li><code class="asm-code"><span class="mnemonic">ADC</span></code> — Add with carry<br>
                     <code class="asm-code"><span class="mnemonic">CLC</span></code> then <code class="asm-code"><span class="mnemonic">ADC</span> <span class="number">#$10</span></code></li>
@@ -144,16 +168,17 @@
                 <li><code class="asm-code"><span class="mnemonic">INX</span></code> / <code class="asm-code"><span class="mnemonic">DEX</span></code> / <code class="asm-code"><span class="mnemonic">INY</span></code> / <code class="asm-code"><span class="mnemonic">DEY</span></code> — Inc/dec registers</li>
             </ul>
             
-            <h3>Logic &amp; Shifts</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Logic &amp; shifts</h4>
             <ul>
                 <li><code class="asm-code"><span class="mnemonic">AND</span></code> / <code class="asm-code"><span class="mnemonic">ORA</span></code> / <code class="asm-code"><span class="mnemonic">EOR</span></code> — Bitwise AND/OR/XOR</li>
                 <li><code class="asm-code"><span class="mnemonic">ASL</span></code> / <code class="asm-code"><span class="mnemonic">LSR</span></code> — Shift left/right</li>
                 <li><code class="asm-code"><span class="mnemonic">ROL</span></code> / <code class="asm-code"><span class="mnemonic">ROR</span></code> — Rotate through carry</li>
             </ul>
-        </div>
-        
-        <div class="quickstart-col">
-            <h3>Compare &amp; Branch</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Compare &amp; branch</h4>
             <ul>
                 <li><code class="asm-code"><span class="mnemonic">CMP</span></code> / <code class="asm-code"><span class="mnemonic">CPX</span></code> / <code class="asm-code"><span class="mnemonic">CPY</span></code> — Compare (sets flags)</li>
                 <li><code class="asm-code"><span class="mnemonic">BEQ</span></code> / <code class="asm-code"><span class="mnemonic">BNE</span></code> — Branch if equal/not equal</li>
@@ -161,7 +186,9 @@
                 <li><code class="asm-code"><span class="mnemonic">BMI</span></code> / <code class="asm-code"><span class="mnemonic">BPL</span></code> — Branch if minus/plus</li>
             </ul>
             
-            <h3>Subroutines &amp; Stack</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Subroutines &amp; stack</h4>
             <ul>
                 <li><code class="asm-code"><span class="mnemonic">JSR</span></code> — Jump to subroutine<br>
                     Pushes return address (PC+2) to stack, then jumps</li>
@@ -172,17 +199,24 @@
             </ul>
             <p><em>Stack lives at $0100-$01FF, grows downward. SP starts at $FF.</em></p>
             
-            <h3>Common Patterns</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Example: a counted loop</h4>
 <pre class="asm-code"><span class="comment">; Loop 10 times</span>
     <span class="mnemonic">LDX</span> <span class="number">#$0A</span>
 <span class="label">loop:</span>
     <span class="mnemonic">DEX</span>
     <span class="mnemonic">BNE</span> <span class="label">loop</span>
     <span class="mnemonic">RTS</span></pre>
+        </section>
         </div>
-        
-        <div class="quickstart-col">
-            <h3>Interrupts</h3>
+    </section>
+
+    <section class="guide-chapter" aria-labelledby="asm-interrupts">
+        <h3 id="asm-interrupts">Interrupts</h3>
+        <div class="info-columns" data-reading="grid">
+        <section class="info-column" data-reading="panel">
+            <h4>Interrupt handlers</h4>
             <p><em>Interrupts pause the CPU to run a handler routine, then resume — used for timing, keyboard, and raster effects.</em></p>
             <ul>
                 <li><code class="asm-code"><span class="mnemonic">SEI</span></code> — Disable interrupts (set I flag)</li>
@@ -191,7 +225,9 @@
             </ul>
             <p><em>IRQ vector at $0314-$0315 (KERNAL), hardware at $FFFE.</em></p>
             
-            <h3>CIA Timer (IRQ)</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>CIA timer (IRQ)</h4>
             <ul>
                 <li><code class="asm-code"><span class="number">$DC04</span>/<span class="number">$DC05</span></code> — Timer A latch (lo/hi)</li>
                 <li><code class="asm-code"><span class="number">$DC0D</span></code> — Interrupt control<br>
@@ -201,7 +237,9 @@
                     Bit 0: Start timer, Bit 3: One-shot mode</li>
             </ul>
             
-            <h3>VIC-II Raster IRQ</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>VIC-II raster IRQ</h4>
             <ul>
                 <li><code class="asm-code"><span class="number">$D012</span></code> — Raster line (bits 0-7)</li>
                 <li><code class="asm-code"><span class="number">$D011</span></code> — Bit 7 = raster line bit 8</li>
@@ -209,7 +247,9 @@
                 <li><code class="asm-code"><span class="number">$D01A</span></code> — IRQ enable (bit 0 = raster)</li>
             </ul>
             
-            <h3>Raster IRQ Setup</h3>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h4>Raster IRQ setup</h4>
 <pre class="asm-code">    <span class="mnemonic">SEI</span>
     <span class="mnemonic">LDA</span> <span class="number">#$7F</span>
     <span class="mnemonic">STA</span> <span class="number">$DC0D</span>     <span class="comment">; Disable CIA IRQ</span>
@@ -222,9 +262,10 @@
     <span class="mnemonic">LDA</span> <span class="number">#&gt;handler</span>
     <span class="mnemonic">STA</span> <span class="number">$0315</span>
     <span class="mnemonic">CLI</span></pre>
+        </section>
         </div>
-    </div>
-</div>
+    </section>
+</section>
 {% endblock %}
 {% endblock %}
 
@@ -236,6 +277,7 @@ import { Assembler, disassembleInstruction } from "{{ url_for('static', filename
 import { C64Debugger, DebuggerState, isTopLevelRTS } from "{{ url_for('static', filename='js/emulator/debugger.js') }}";
 import { FLAG_N, FLAG_V, FLAG_B, FLAG_D, FLAG_I, FLAG_Z, FLAG_C } from "{{ url_for('static', filename='js/emulator/mos6510.js') }}";
 import { ExampleLibrary } from "{{ url_for('static', filename='js/examples.js') }}";
+import { ChipModel } from "{{ url_for('static', filename='js/emulator/sid.js') }}";
 import { attachScreenTools } from "{{ url_for('static', filename='js/lab/screen-tools.js') }}";
 import { attachProgramFiles } from "{{ url_for('static', filename='js/lab/program-files.js') }}";
 import { MemoryViewer } from "{{ url_for('static', filename='js/lab/memory-viewer.js') }}";
@@ -301,7 +343,6 @@ const liveCheck = source => new Assembler().assemble(source).errors
 // Initialize Assembly editor with integrated Run/Step/Stop buttons
 const editor = new CodeEditor('#asm-editor', {
     language: 'asm',
-    fontSize: 13,
     validator: liveCheck,
     onRun: () => assembleAndRun(),
     onStep: () => debuggerStep(),
@@ -586,6 +627,10 @@ async function enterProgram(result, stepping) {
         if (!emulator.basicReady) emulatorStatus.textContent = 'Starting the C64. Waiting for BASIC READY...';
         await emulator.whenBasicReady();
         if (request !== executionRequest || generation !== emulator.bootGeneration) return;
+
+        // The SID the program was written for: its library entry's "sid", else the 6581.
+        const model = examples.get(currentExampleKey)?.sid === '8580' ? ChipModel.MOS8580 : ChipModel.MOS6581;
+        if (emulator.machine.sid.getChipModel() !== model) emulator.machine.sid.setChipModel(model);
 
         // Settle first: finishing an interrupt handler moves the stack.
         settleCpuForSys();

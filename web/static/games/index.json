@@ -55,21 +55,23 @@
       ]
     },
     {
-      "id": "nova-strike",
-      "title": "Nova Strike",
+      "id": "zz1",
+      "title": "ZZ",
       "category": "Games",
-      "file": "nova-strike.asm",
+      "file": "zz1.asm",
       "style": "R-Type, 1987",
-      "summary": "Fly through an endless alien cave, blast waves of enemies and charge your beam for the guardian at the end of each stage.",
-      "controls": "Fly in any direction. Tap fire to shoot; hold it to charge the beam.",
+      "sid": "8580",
+      "summary": "The shooter from zacwalk.com on the C64: five stages back through the history of computing, each with waves of enemies, a boss and its own dark synth tune.",
+      "controls": "Fly in any direction. Hold fire to shoot; keep holding to charge the beam, then let go to fire it.",
       "highlights": [
-        "The cave is never stored: each column is invented as it scrolls in.",
-        "Enemy waves are rows in a table: when, what, how many, where.",
-        "The beam and the guardian are sprites stretched with $D01D and $D017."
+        "The stages, enemies and bosses were drawn by the web game's own code, then fitted to the C64's characters and sprites.",
+        "Two screens take turns: one is shown while the next is built from it two rows a frame, and $D016 slides between them.",
+        "A sprite multiplexer sorts everything that moves each frame and reuses the eight hardware sprites down the screen.",
+        "The music plays from its own CIA timer interrupt, so it keeps time when the game slows down. It is written for the SID 8580."
       ],
       "tryThis": [
-        "Design your own attack waves in WAVES.",
-        "A tighter cave: change MIN_GAP."
+        "More ships: change START_LIVES.",
+        "Start at a later stage: change FIRST_STAGE (0-4)."
       ]
     },
     {

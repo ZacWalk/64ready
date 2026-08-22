@@ -70,6 +70,7 @@ def c64():
                 errors: [],
                 start: result.startAddress,
                 halted: cpu.halted,
+                title,
                 titleOwnsIrq,
                 playingOwnsIrq: ownsIrq(),
                 screenChanged: playing.some((code, i) => code !== title[i])
@@ -92,3 +93,6 @@ def test_game_assembles_and_plays(c64, game):
     # ...and fire starts a game that is still running.
     assert result["screenChanged"]
     assert result["playingOwnsIrq"]
+    if game["id"] == "zz1":
+        website_screen_codes = bytes(ord(char) & 0x3F for char in "ZACWALK.COM")
+        assert website_screen_codes not in bytes(result["title"])

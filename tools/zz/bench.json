@@ -1,0 +1,1 @@
+{"frames":20000,"perUpdate":true,"updates":9000,"inputs":[[100,{"fire":true}],[106,{}]],"poke":[[132,5]],"pokeFrom":200,"auto":{"from":300,"y":104,"x":50,"beam":100},"cprof":[1000,9000],"slow":21000,"cprofTop":24}

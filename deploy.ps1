@@ -1,8 +1,8 @@
-# Deploy Turbo 8bit to Google App Engine
+# Deploy 64Ready to Google App Engine
 # Usage: .\deploy.ps1 [-Project <project-id>] [-Promote] [-Version <version>]
 
 param(
-    [string]$Project = "turbo8bit",
+    [string]$Project = "c64ready",
     [switch]$Promote = $true,
     [string]$Version = ""
 )
@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "  Deploying Turbo 8bit to App Engine" -ForegroundColor Cyan
+Write-Host "  Deploying 64Ready to App Engine" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
 

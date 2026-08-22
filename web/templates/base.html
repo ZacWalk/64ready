@@ -1,31 +1,30 @@
+{% import "_site_menu.html" as site_menu %}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-site="64ready">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% set canonical_url = CANONICAL_ORIGIN + request.path %}
-    {% set og_image = canonical_static_url('icons/og-image.png') %}
-    <title>{% block title %}Turbo8bit - Learn the Commodore 64{% endblock %}</title>
+    {% set og_image = CANONICAL_ORIGIN ~ url_for('static', filename='icons/og-image.png', v=ASSET_VERSION) %}
+    <title>{% block title %}Commodore 64 Emulator &amp; Programming Lab | 64Ready{% endblock %}</title>
     <meta name="description" content="{% block description %}Learn about the Commodore 64 by coding in BASIC and 6502 assembler. Interactive emulator, hardware diagrams, memory map, and SID chip player.{% endblock %}">
     {% set page_title = self.title() %}
     {% set page_description = self.description() %}
-    <meta name="theme-color" content="#352879">
+    <meta name="theme-color" content="#262728">
 
-    <!-- Favicons (generated from favicon.png by tools/gen_favicons.py) -->
-    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='icons/favicon.ico') }}">
-    <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='icons/favicon-16.png') }}">
-    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icons/favicon-32.png') }}">
-    <link rel="icon" type="image/png" sizes="48x48" href="{{ url_for('static', filename='icons/favicon-48.png') }}">
-    <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', filename='icons/favicon-192.png') }}">
-    <link rel="icon" type="image/png" sizes="512x512" href="{{ url_for('static', filename='icons/favicon-512.png') }}">
-    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icons/favicon-180.png') }}">
-    <meta name="author" content="Turbo8bit">
+    <!-- Favicons (rendered from icons/logo.svg by tools/gen_favicons.py) -->
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='icons/favicon.ico', v=ASSET_VERSION) }}">
+    {% for size in (16, 32, 48, 192, 512) %}
+    <link rel="icon" type="image/png" sizes="{{ size }}x{{ size }}" href="{{ url_for('static', filename='icons/favicon-' ~ size ~ '.png', v=ASSET_VERSION) }}">
+    {% endfor %}
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icons/favicon-180.png', v=ASSET_VERSION) }}">
+    <meta name="author" content="Zac Walker">
     <meta name="keywords" content="Commodore 64, C64, 6502, 6510, BASIC, assembly, SID, VIC-II, retro computing, emulator, 8-bit">
     <link rel="canonical" href="{{ canonical_url }}">
 
     <!-- Open Graph -->
     <meta property="og:type" content="website">
-    <meta property="og:site_name" content="Turbo8bit">
+    <meta property="og:site_name" content="64Ready">
     <meta property="og:title" content="{{ page_title }}">
     <meta property="og:description" content="{{ page_description }}">
     <meta property="og:url" content="{{ canonical_url }}">
@@ -38,7 +37,10 @@
     <meta name="twitter:description" content="{{ page_description }}">
     <meta name="twitter:image" content="{{ og_image }}">
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=ASSET_VERSION) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='site-cards/identity-v1.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='reading/v1.css') }}">
+    {{ site_menu.assets() }}
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Press+Start+2P&display=swap" rel="stylesheet">
@@ -48,7 +50,8 @@
     {
         "@context": "https://schema.org",
         "@type": "WebSite",
-        "name": "Turbo8bit",
+        "name": "64Ready",
+        "alternateName": "64 Ready",
         "url": "{{ canonical_url_for('index') }}",
         "description": "Learn about the Commodore 64 by coding in BASIC and 6502 assembler.",
         "inLanguage": "en"
@@ -61,18 +64,20 @@
     {% block extra_head %}{% endblock %}
 </head>
 <body>
+    <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header">
-        <a href="/" class="site-brand">
-            <img class="site-brand-logo" src="{{ url_for('static', filename='icons/logo.png') }}" alt="" width="146" height="184">
-            <span class="site-brand-text">Turbo8bit</span>
+        <a href="/" class="site-brand" aria-label="64Ready: Commodore 64 emulator and programming lab">
+            <img class="site-brand-logo" src="{{ url_for('static', filename='icons/logo.svg', v=ASSET_VERSION) }}" alt="" width="145" height="184">
+            <span class="site-brand-text">64Ready</span>
         </a>
+        {% call site_menu.navigation() %}
         <nav class="main-nav" aria-label="Main">
             {% for path, label, blurb in NAV_ITEMS %}
             <a href="{{ path }}" title="{{ blurb }}"
                {%- if request.path == path %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
             {% endfor %}
-        </nav>
-        <div class="user-auth">
+            {% if user.email or google_client_id %}
+            <div class="user-auth">
             {% if user.email %}
                 <span class="user-name">{{ user.name or user.email }}</span>
                 <a href="/auth/logout" class="auth-btn">Logout</a>
@@ -91,16 +96,20 @@
                     data-logo_alignment="left">
                 </div>
             {% endif %}
-        </div>
+            </div>
+            {% endif %}
+        </nav>
+        {% endcall %}
     </header>
     
-    <main class="main-content">
+    <main class="main-content" id="main" tabindex="-1">
+        <h1 class="visually-hidden">{% block heading %}Commodore 64 Emulator and Programming Lab{% endblock %}</h1>
         {% block content %}{% endblock %}
     </main>
     
     <footer class="site-footer">
         <p class="ready-prompt">READY.</p>
-        <p class="footer-text">© 2025{% if CURRENT_YEAR > 2025 %}–{{ CURRENT_YEAR }}{% endif %} Turbo8bit - Learn about the Commodore 64 by coding in BASIC and 6502 assembler</p>
+        <p class="footer-text">© 2025{% if CURRENT_YEAR > 2025 %}–{{ CURRENT_YEAR }}{% endif %} 64Ready — Commodore 64 emulator and programming lab</p>
         <p class="footer-tagline">**** COMMODORE 64 BASIC V2 ****</p>
     </footer>
     

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}Memory Map - Turbo8bit{% endblock %}
+{% block title %}Commodore 64 Memory Map &amp; Banking Explorer | 64Ready{% endblock %}
 {% block description %}Explore the Commodore 64 memory map. See how 64KB of RAM, BASIC and KERNAL ROMs, VIC-II, SID, and CIA registers are banked into the 6510's address space.{% endblock %}
+{% block heading %}Commodore 64 Memory Map{% endblock %}
 
 {% block content %}
 <!-- Workspace: Two-panel layout -->
@@ -182,37 +183,40 @@
 </div>
 
 <!-- Information Section Below -->
-<div class="info-section-below memmap-info">
-    <h2>MEMORY REGIONS REFERENCE</h2>
-    <p>The CPU column shows read mappings. ROM writes usually reach the RAM underneath; I/O accesses reach devices. Cartridge hardware can change write behavior. The following describes the normal configuration without a cartridge.</p>
+<section class="info-section-below memmap-info" aria-labelledby="memory-guide">
+    <header class="guide-heading" data-reading="head">
+        <h2 id="memory-guide">Memory regions reference</h2>
+        <p>The CPU column shows what the CPU reads. A write to ROM usually reaches the RAM beneath it;
+            an I/O access reaches a device. These regions describe a C64 without a cartridge.</p>
+    </header>
     
-    <div class="info-columns">
-        <div class="info-column">
+    <div class="info-columns" data-reading="grid">
+        <div class="info-column" data-reading="panel">
             <h3>Zero Page & Stack</h3>
             <p><strong>$0000-$00FF:</strong> Zero Page - Fast access area for BASIC and KERNAL. The 6510 can address these bytes with shorter, faster instructions.</p>
             <p><strong>$0100-$01FF:</strong> Hardware Stack - Used for subroutine return addresses and register saves. Grows downward from $01FF.</p>
         </div>
         
-        <div class="info-column">
+        <div class="info-column" data-reading="panel">
             <h3>BASIC Program Area</h3>
             <p><strong>$0200-$9FFF:</strong> Main RAM - System workspaces, BASIC programs, variables, and data. Cartridge modes can replace or disconnect parts of this area.</p>
             <p><strong>$0400-$07FF:</strong> Default screen block: 1000 screen codes and sprite pointers at $07F8-$07FF. Color RAM is separate, at $D800.</p>
             <p><strong>$0801:</strong> Start of BASIC text - where programs are stored.</p>
         </div>
         
-        <div class="info-column">
+        <div class="info-column" data-reading="panel">
             <h3>ROM Areas</h3>
             <p><strong>$A000-$BFFF:</strong> BASIC ROM (8KB) - Contains the BASIC V2 interpreter. Requires both LORAM and HIRAM.</p>
             <p><strong>$E000-$FFFF:</strong> KERNAL ROM (8KB) - The operating system with I/O routines and interrupt handlers. Controlled by HIRAM bit.</p>
         </div>
         
-        <div class="info-column">
+        <div class="info-column" data-reading="panel">
             <h3>I/O & Character ROM</h3>
             <p><strong>$D000-$DFFF:</strong> I/O Area - VIC-II ($D000), SID ($D400), Color RAM ($D800), CIA 1 ($DC00), CIA 2 ($DD00).</p>
             <p>With LORAM or HIRAM high, CHAREN selects I/O (1) or character ROM (0). With both low, RAM is visible. Cartridge modes modify these rules; Ultimax leaves I/O visible and disconnects RAM in its unmapped regions.</p>
         </div>
     </div>
-</div>
+</section>
 {% endblock %}
 
 {% block extra_scripts %}

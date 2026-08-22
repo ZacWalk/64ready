@@ -67,7 +67,7 @@ export class CodeEditor {
             language: options.language || 'basic', // 'basic' or 'asm'
             theme: options.theme || 'c64',
             tabSize: options.tabSize || 2,
-            fontSize: options.fontSize || 14,
+            fontSize: options.fontSize || 16,
             lineNumbers: options.lineNumbers !== false,
             highlightErrors: options.highlightErrors !== false,
             onLoad: options.onLoad || null,
