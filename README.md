@@ -24,7 +24,7 @@ normal web deployments use `c64ready`.
 | `/asm` | Assembly lab — assemble 6502, run or single-step it, and watch registers, flags, cycles and memory change |
 | `/games` | Games — five complete games written in 6502 assembly, in the style of Space Invaders, Boulder Dash, Giana Sisters, R-Type and International Karate. Play them with the keyboard as a joystick, then read, change and rerun their source in the Assembly lab's editor |
 | `/hardware` | Bus simulator — replays real bus traffic recorded from the emulator (boot, keyboard scan, VIC-II fetches, SID writes), plus a chip reference |
-| `/memmap` | Memory map explorer — see how banking maps ROM, RAM and I/O into the same 64KB |
+| `/memmap` | Memory map explorer — see how banking maps ROM, RAM and I/O into the same 64KB, and look up any documented location |
 | `/sid` | SID player — play SID tunes (or your own `.sid`) with voice, note, oscilloscope, filter and register views, and mute/solo per voice |
 | `/about` | What the site is and who made it |
 
@@ -97,10 +97,14 @@ consistently.
   stay consistent with the actual playback state and show an error.
 
 The Memory explorer follows all 32 CPU/cartridge banking configurations,
-including unmapped Ultimax regions. Its cells can be inspected with keyboard
-focus and Enter; keys **1**, **2** and **3** toggle LORAM, HIRAM and CHAREN.
-Narrow screens scroll the table rather than collapsing its address columns.
-Decorative 3D chips pause offscreen and respect reduced-motion preferences.
+including unmapped Ultimax regions. **Find** takes a label (`EXTCOL`), a hex
+address (`$D020`) or a decimal one (`53280`). Each row's documented locations
+are one tab stop that the arrow keys move through; keys **1**, **2** and **3**
+toggle LORAM, HIRAM and CHAREN. On a phone the table fits the screen, and the
+details stay in view below it once something is chosen.
+Decorative 3D chips pause offscreen and respect reduced-motion preferences. The
+bus diagram is laid out to the size it is shown at, and drops its moving signals
+under reduced motion.
 
 Memory annotations are generated from the OCR-derived
 [memory-map.txt](memory-map.txt) by [parse_memmap.py](tools/parse_memmap.py).
@@ -283,7 +287,7 @@ and cartridge code are all covered without a browser.
 Some cartridge tests skip unless the matching CRT dump is present locally — CRT
 files live in Cloud Storage rather than in the repo.
 
-Current baseline: **710 passed, 25 skipped, 0 failed** (735 collected), with no
+Current baseline: **723 passed, 25 skipped, 0 failed** (748 collected), with no
 unchecked boolean-return test warnings.
 
 The suite also covers browser-wrapper audio/input/lifecycle behavior using

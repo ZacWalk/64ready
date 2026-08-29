@@ -28,7 +28,7 @@ Fonts. Keep it that way.
 
 ```powershell
 .\dd.ps1 run             # dev server on http://localhost:8082
-.\dd.ps1 test            # pytest; baseline is 710 passed, 25 skipped, 0 failed
+.\dd.ps1 test            # pytest; baseline is 723 passed, 25 skipped, 0 failed
 .\dd.ps1 format          # Black (-Check to report without rewriting)
 .\dd.ps1 deploy          # App Engine (project is hard-pinned inside dd.ps1)
 .\dd.ps1 gen             # regenerate favicons + OG image + BASIC sample previews
@@ -36,7 +36,7 @@ Fonts. Keep it that way.
 ```
 
 The 25 skips are cartridge tests without dumps at the local fixture paths. The suite
-collects 735 cases. Investigate unexpected drops in collection, and update this
+collects 748 cases. Investigate unexpected drops in collection, and update this
 baseline when adding tests.
 
 ## Layout

@@ -7,7 +7,7 @@
 #}
 
 {% block title %}C64 Browser Games &amp; 6502 Source Code | 64Ready{% endblock %}
-{% block description %}Play five Commodore 64 games written in 6502 assembly in the style of 80s classics, then read the source, change it and play your own version.{% endblock %}
+{% block description %}Play Commodore 64 games inspired by arcade and home-computer classics. Each comes with its 6502 assembly source so you can change it and play your own version.{% endblock %}
 {% block heading %}Commodore 64 Games in 6502 Assembly{% endblock %}
 {% block lab_intro_bar %}{{ lab_intro('Games lab', 'Choose a game in the editor, then Run. Use the arrow keys to move and Space to fire.', 'Game library', 'gamesHeading') }}{% endblock %}
 
@@ -17,8 +17,8 @@
     data-joystick="2" data-reset-on-run data-sound-on-run{% endblock %}
 
 {% block screen_note %}
-            <p class="games-joystick-note">Joystick in port 2: the arrow keys, and <kbd>Space</kbd> to fire.
-                If the keys stop working, click the screen.</p>
+            <p class="c64-info">The keyboard acts as a joystick in port 2.
+                Use the arrow keys to move and <kbd>Space</kbd> to fire. Click the screen if the keys stop responding.</p>
 {% endblock %}
 
 {% block editor_title %}GAME SOURCE{% endblock %}
@@ -26,8 +26,8 @@
 
 {% block lab_guide %}
 <section class="info-section-below games-guide" aria-labelledby="gamesHeading">
-    <header class="guide-heading" data-reading="head">
-        <h2 id="gamesHeading">Five Games, Every Line of Code</h2>
+    <header class="guide-heading">
+        <h2 id="gamesHeading">Games and source code</h2>
         <p>Each game is a single assembly file. Press <strong>Play</strong> to try one, then
             read the comments at the top of its source. Edit a value and press <strong>Run</strong>
             to play your version.</p>

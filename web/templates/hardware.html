@@ -17,20 +17,27 @@
 
 {% block content %}
 <!-- Workspace: Two-panel layout -->
-<div class="workspace">
-    <!-- Left Panel: Bus Simulation Canvas -->
-    <div class="workspace-primary">
+<div class="workspace hardware-workspace">
+    <!-- Left Panel: Bus diagram -->
+    <div class="workspace-primary" id="bus-diagram">
         <div class="panel-content">
             <div class="panel-header">
-                <h2>BUS SIMULATION</h2>
+                <h2>BUS DIAGRAM</h2>
             </div>
             <div class="panel-body">
-                <canvas id="simCanvas" width="800" height="600" tabindex="0"
-                        aria-label="C64 bus diagram. The CPU, VIC-II, SID, CIAs, PLA, ROM and RAM chips light up as real bus accesses are played back; the log beside it describes each one."></canvas>
-                <div class="bus-legend">
-                    <span><span class="dot address-dot"></span> Address Bus (Request)</span>
-                    <span><span class="dot data-dot"></span> Data Bus (Payload)</span>
+                <div class="bus-stage">
+                    <canvas id="simCanvas" role="img" tabindex="0"
+                            aria-label="C64 bus diagram. The CPU, VIC-II, SID, CIAs, PLA, ROM and RAM chips light up as real bus accesses are played back; the scenario log describes each one."></canvas>
                 </div>
+                <p class="bus-now" aria-hidden="true">
+                    <span class="bus-now-instruction" id="busInstruction"></span>
+                    <span class="bus-now-access" id="busAccess">Choose a scenario to play it back here.</span>
+                </p>
+                <ul class="bus-legend" aria-label="Key">
+                    <li><span class="bus-swatch bus-swatch-address" aria-hidden="true"></span>Address bus: which location</li>
+                    <li><span class="bus-swatch bus-swatch-data" aria-hidden="true"></span>Data bus: the byte that moves</li>
+                    <li><span class="bus-swatch bus-swatch-lit" aria-hidden="true"></span>Lit: chips taking part</li>
+                </ul>
             </div>
         </div>
     </div>
@@ -41,14 +48,31 @@
             <div class="panel-header">
                 <h2>SCENARIOS</h2>
             </div>
-            <div class="panel-body">
-                <div class="log-panel" id="logPanel" aria-live="off">
-                    <div class="log-entry">Choose a scenario. Each one is recorded from the emulated C64 as it runs, then played back one bus access at a time.</div>
+            <div class="panel-body scenario-body">
+                <div class="scenario-buttons" role="group" aria-label="Scenarios">
+                    <button type="button" class="scenario-btn" data-scenario="boot">
+                        <span class="scenario-name">Power on</span>
+                        <span class="scenario-blurb">The KERNAL starts up, tests RAM and hands over to BASIC.</span>
+                    </button>
+                    <button type="button" class="scenario-btn" data-scenario="typing">
+                        <span class="scenario-name">Press a key</span>
+                        <span class="scenario-blurb">A timer interrupt scans the keyboard through CIA 1.</span>
+                    </button>
+                    <button type="button" class="scenario-btn" data-scenario="vic">
+                        <span class="scenario-name">Draw a row of text</span>
+                        <span class="scenario-blurb">The VIC-II stops the CPU to fetch screen codes and shapes.</span>
+                    </button>
+                    <button type="button" class="scenario-btn" data-scenario="sound">
+                        <span class="scenario-name">Play a note</span>
+                        <span class="scenario-blurb">A short program sets up SID voice 1 and starts it.</span>
+                    </button>
                 </div>
+                <a class="lab-output-link" href="#bus-diagram">Watch the bus diagram &uarr;</a>
 
                 <div class="trace-controls" role="group" aria-label="Playback">
-                    <button type="button" id="tracePause" disabled>⏸ Pause</button>
-                    <button type="button" id="traceStep" disabled title="Show the next bus access">⏭ Step</button>
+                    <button type="button" id="tracePause" class="trace-play" disabled><span class="btn-icon" aria-hidden="true">▶</span> Play</button>
+                    <button type="button" id="traceStep" class="trace-step" disabled title="Show the next bus access"><span class="btn-icon" aria-hidden="true">⏭</span> Step</button>
+                    <span class="trace-progress" id="traceProgress"></span>
                     <label>Speed
                         <select id="traceSpeed">
                             <option value="slow">Slow</option>
@@ -57,21 +81,17 @@
                         </select>
                     </label>
                 </div>
-                
-                <div class="scenario-buttons">
-                    <button class="scenario-btn" data-scenario="boot">⚡ Power On / Boot (KERNAL)</button>
-                    <button class="scenario-btn" data-scenario="typing">⌨️ Pressing a Key</button>
-                    <button class="scenario-btn" data-scenario="vic">📺 VIC-II Drawing a Row of Text</button>
-                    <button class="scenario-btn" data-scenario="sound">🎵 Starting a Note on the SID</button>
+
+                <div class="log-panel" id="logPanel" aria-live="off">
+                    <div class="log-entry">Each scenario is recorded from the emulated C64 as it runs, then played back one bus access at a time.</div>
                 </div>
                 
                 <div class="info-section">
                     <h2>HOW IT WORKS</h2>
                     <div class="default-info">
                         <p><strong>One bus, many chips:</strong> the CPU and the VIC-II share one 16-bit address bus and one 8-bit data bus. Every chip is wired to them, but only one answers each access.</p>
-                        <p><strong>Red dots (address bus):</strong> where the CPU or VIC-II wants to read or write.</p>
-                        <p><strong>Yellow dots (data bus):</strong> the byte that moves: from the chip on a read, to it on a write.</p>
                         <p><strong>The PLA decides:</strong> it lights up on every access because it turns the address, and the banking bits, into the one chip select that makes ROM, RAM or a chip answer.</p>
+                        <p><strong>Reading the log:</strong> each <span class="log-key-instruction">instruction</span> is followed by the <span class="log-key-read">reads</span> and <span class="log-key-write">writes</span> it makes; <span class="log-key-note">notes</span> explain what the C64 is doing.</p>
                     </div>
                 </div>
             </div>
@@ -81,7 +101,7 @@
 
 <!-- Information Section Below -->
 <section class="info-section-below hardware-info" aria-labelledby="hardware-guide">
-    <header class="guide-heading" data-reading="head">
+    <header class="guide-heading">
         <h2 id="hardware-guide">Commodore 64 hardware</h2>
         <p>Locate the chips on the C64C motherboard, then use the reference below to see what each one does.</p>
     </header>
@@ -100,7 +120,7 @@
             <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-cpu"></div>
                 <h4>CPU</h4>
-                <p>The brain of the C64. An enhanced 6502 with built-in I/O port for bank switching.</p>
+                <p>The 6510 runs the C64&rsquo;s programs. It extends the 6502 with an I/O port for bank switching.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6510 / 8500</li>
                     <li><span class="label">Clock:</span> ~1 MHz</li>
@@ -112,7 +132,7 @@
             <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-vic"></div>
                 <h4>VIC-II</h4>
-                <p>Handles all graphics: sprites, characters, bitmaps. Can steal bus cycles from CPU.</p>
+                <p>Draws characters, sprites and bitmaps. It pauses the CPU when it needs extra time to read display data.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6569 / 8565 (PAL), 6567 / 8562 (NTSC)</li>
                     <li><span class="label">Resolution:</span> 320×200 / 160×200</li>
@@ -124,7 +144,7 @@
             <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-sid"></div>
                 <h4>SID</h4>
-                <p>The legendary sound chip that made C64 music famous worldwide.</p>
+                <p>Generates three voices, each with its own waveform, pitch and envelope.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6581 (12V) / 8580 (9V)</li>
                     <li><span class="label">Voices:</span> 3 independent</li>
@@ -240,7 +260,7 @@
         if (!event.persisted) chipScenes.forEach(scene => scene.dispose());
     });
     
-    // Pre-render chips for the 2D simulation canvas (Short Board 250469 layout)
+    // Pre-render chips for the 2D bus diagram (Short Board 250469 layout)
     (async () => {
         const simulatorChips = {
             'CPU_6510': C64_CHIPS.CPU_6510,
@@ -253,17 +273,18 @@
             'CHAROM': C64_CHIPS.CHAROM      // Character ROM 901225-01
         };
         
-        // Render each chip to an image at high resolution for clarity
+        // Seen from above, like the board photo, so the part numbers read
+        // and the chips fit the diagram's rows. Large renders stay sharp on
+        // high-density screens; hardware.js trims the margin around each chip.
         const chipImagesForSimulator = {};
         for (const [key, config] of Object.entries(simulatorChips)) {
             try {
                 chipImagesForSimulator[key] = await renderChipToImage({
                     textureOptions: config.textureOptions,
                     chipOptions: config.chipOptions,
-                    width: 512,  // High resolution for crisp text
+                    width: 512,
                     height: 512,
-                    cameraPosition: { x: 0, y: 2.5, z: 0 }, // Top-down view
-                    cameraLookAt: { x: 0, y: 0, z: 0 }
+                    cameraAngle: { x: 0, y: 2.6, z: 0.9 }
                 });
             } catch (e) {
                 console.warn(`Failed to render chip ${key}:`, e);

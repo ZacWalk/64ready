@@ -100,11 +100,33 @@ document.addEventListener('DOMContentLoaded', async () => {
     const memoryTableBody = document.getElementById('memory-table-body');
     const portValueDisplay = document.getElementById('port-value');
     const vicRangeDisplay = document.getElementById('vic-range');
+    const vicBitsDisplay = document.getElementById('vic-bits');
     const configSummary = document.getElementById('config-summary');
+    const findForm = document.getElementById('memory-find');
+    const findInput = document.getElementById('memory-find-input');
+    // Narrow layouts keep the details in view once something is chosen.
+    const workspace = document.querySelector('.memmap-workspace');
+    const detailElements = {
+        name: document.getElementById('entry-name'),
+        address: document.getElementById('entry-address'),
+        title: document.getElementById('entry-title'),
+        description: document.getElementById('entry-description'),
+        bitsContainer: document.getElementById('entry-bits-container'),
+        bits: document.getElementById('entry-bits')
+    };
+    // The page's own introduction, shown again when Escape clears a selection
+    const introduction = {
+        name: detailElements.name.textContent,
+        address: detailElements.address.textContent,
+        description: detailElements.description.textContent
+    };
+    // The focus key of the cell the details panel describes
+    let shownKey = null;
 
     // Initialize
     updateMemoryMap();
     setupEventListeners();
+    setupFind();
 
     function setupEventListeners() {
         // Bit button toggles
@@ -146,6 +168,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 presetButtons.forEach(p => setActive(p, p === btn));
             });
         });
+
+        document.getElementById('details-close')?.addEventListener('click', resetEntryDetails);
     }
 
     function clearActivePreset() {
@@ -217,12 +241,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                 valueSpan.textContent = state[bit] ? '1' : '0';
             }
         });
+        ['loram', 'hiram', 'charen'].forEach((bit, index) => {
+            const digit = document.getElementById(`port-bit-${index}`);
+            if (digit) digit.textContent = state[bit] ? '1' : '0';
+        });
     }
 
+    // The lines are active low: pressed pulls the line LOW.
     function updateSignalButtons() {
         signalButtons.forEach(btn => {
             const signal = btn.dataset.signal;
             setActive(btn, state[signal]);
+            const level = btn.querySelector('.signal-level');
+            if (level) level.textContent = state[signal] ? 'LOW' : 'HIGH';
         });
     }
 
@@ -324,10 +355,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         button.setAttribute('aria-label', label);
         button.dataset.focusKey = key;
         button.dataset.address = address;
-        button.addEventListener('click', inspect);
-        button.addEventListener('focus', inspect);
-        button.addEventListener('mouseenter', inspect);
+        const show = () => {
+            inspect();
+            markShown(key);
+        };
+        button.addEventListener('click', show);
+        button.addEventListener('focus', show);
+        button.addEventListener('mouseenter', show);
         return button;
+    }
+
+    //
+    // Outline the cell the details panel describes. The table is rebuilt on
+    // every banking change, so updateMemoryMap() applies this again.
+    //
+    function markShown(key) {
+        shownKey = key;
+        memoryTableBody.querySelectorAll('[data-focus-key]').forEach(cell => {
+            cell.classList.toggle('shown', cell.dataset.focusKey === key);
+        });
     }
 
     //
@@ -651,6 +697,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (vicRangeDisplay) {
             vicRangeDisplay.textContent = `$${vicBankStart.toString(16).toUpperCase().padStart(4, '0')}-$${vicBankEnd.toString(16).toUpperCase().padStart(4, '0')}`;
         }
+        // CIA 2 selects the bank with inverted bits: %11 is bank 0.
+        if (vicBitsDisplay) {
+            vicBitsDisplay.textContent = '%' + (3 - state.vicBank).toString(2).padStart(2, '0');
+        }
+
+        markShown(shownKey);
 
         if (focusKey) {
             const buttons = [...memoryTableBody.querySelectorAll('[data-focus-key]')];
@@ -694,31 +746,43 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return true;
             });
 
-            // Create cells for each entry
-            entriesInRange.forEach(entry => {
+            // Create cells for each entry. Each row's squares are one stop in
+            // the tab order; the arrow keys, Home and End move between them.
+            const cells = entriesInRange.map(entry => {
                 const label = `${entry.hex_addr} - ${entry.name}`;
                 const cell = createMemoryButton(
                     'mem-cell', label, `entry-${entry.address}-${entry.name}`,
                     entry.address, () => showEntryDetails(entry)
                 );
                 cell.title = label;
+                cell.tabIndex = -1;
                 container.appendChild(cell);
+                return cell;
             });
+            cells.forEach((cell, index) => {
+                cell.addEventListener('focus', () => {
+                    cells.forEach(other => { other.tabIndex = other === cell ? 0 : -1; });
+                });
+                cell.addEventListener('keydown', event => {
+                    const target = {
+                        ArrowRight: index + 1, ArrowDown: index + 1,
+                        ArrowLeft: index - 1, ArrowUp: index - 1,
+                        Home: 0, End: cells.length - 1
+                    }[event.key];
+                    if (target === undefined) return;
+                    event.preventDefault();
+                    cells[Math.max(0, Math.min(cells.length - 1, target))].focus();
+                });
+            });
+            if (cells.length) {
+                cells[0].tabIndex = 0;
+                container.setAttribute('role', 'group');
+                container.setAttribute('aria-label', `Documented locations, ${formatRange(start, end)}`);
+            }
         });
     }
 
     function showVicRegionInfo(region) {
-        const nameEl = document.getElementById('entry-name');
-        const addressEl = document.getElementById('entry-address');
-        const titleEl = document.getElementById('entry-title');
-        const descEl = document.getElementById('entry-description');
-        const bitsContainer = document.getElementById('entry-bits-container');
-
-        nameEl.textContent = region.name;
-        addressEl.textContent = `$${region.start.toString(16).toUpperCase().padStart(4, '0')}-$${region.end.toString(16).toUpperCase().padStart(4, '0')}`;
-        titleEl.textContent = 'VIC-II Memory Bank ' + state.vicBank;
-        titleEl.style.display = 'block';
-
         let desc = '';
         if (region.type === 'vic-screen') {
             desc = 'This area typically contains video screen memory (40×25 characters = 1000 bytes) and sprite pointers (8 bytes at the end of screen memory). The VIC-II reads character codes from here.';
@@ -733,8 +797,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else {
             desc = 'RAM visible to the VIC-II chip for video data.';
         }
-        descEl.textContent = desc;
-        bitsContainer.style.display = 'none';
+        showDetails({
+            name: region.name,
+            address: formatRange(region.start, region.end),
+            title: 'VIC-II memory bank ' + state.vicBank,
+            description: desc
+        });
     }
 
     function updateConfigSummary(layout) {
@@ -767,11 +835,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function showRegionInfo(region) {
-        document.getElementById('entry-name').textContent = region.name;
-        document.getElementById('entry-address').textContent = formatRange(region.start, region.end);
-        document.getElementById('entry-description').textContent = regionDescriptions[region.infoId];
-        document.getElementById('entry-title').style.display = 'none';
-        document.getElementById('entry-bits-container').style.display = 'none';
+        showDetails({
+            name: region.name,
+            address: formatRange(region.start, region.end),
+            description: regionDescriptions[region.infoId]
+        });
     }
 
     // Keyboard shortcuts
@@ -796,79 +864,153 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Show details for a specific memory entry in the info panel
     //
     function showEntryDetails(entry) {
-        const nameEl = document.getElementById('entry-name');
-        const addressEl = document.getElementById('entry-address');
-        const titleEl = document.getElementById('entry-title');
-        const descEl = document.getElementById('entry-description');
-        const bitsContainer = document.getElementById('entry-bits-container');
-        const bitsEl = document.getElementById('entry-bits');
+        let address = formatAddress(entry.address);
+        if (entry.address_end) address += `-${formatAddress(entry.address_end)}`;
+        showDetails({
+            name: entry.name,
+            address: `${address} (${entry.address})`,
+            title: entry.title,
+            description: readableDescription(entry.description),
+            bits: entry.bits
+        });
+    }
 
-        // Format address
-        let addrStr = `$${entry.address.toString(16).toUpperCase().padStart(4, '0')}`;
-        if (entry.address_end) {
-            addrStr += `-$${entry.address_end.toString(16).toUpperCase().padStart(4, '0')}`;
-        }
-        addrStr += ` (${entry.address})`;
+    //
+    // The descriptions are OCR text from the book. Rejoin words hyphenated
+    // across its line breaks, and stop at a sentence end: a long description
+    // can run on into the next entry.
+    //
+    function readableDescription(text) {
+        const limit = 400;
+        const description = (text || 'No description available.')
+            .replace(/(\w)-\n(?=[a-z])/g, '$1')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (description.length <= limit) return description;
+        const sentenceEnd = description.lastIndexOf('. ', limit);
+        if (sentenceEnd > limit / 3) return description.slice(0, sentenceEnd + 1);
+        return description.slice(0, description.lastIndexOf(' ', limit)) + ' …';
+    }
 
-        nameEl.textContent = entry.name;
-        addressEl.textContent = addrStr;
-
-        // Show title if available
-        if (entry.title) {
-            titleEl.textContent = entry.title;
-            titleEl.style.display = 'block';
-        } else {
-            titleEl.style.display = 'none';
-        }
-
-        // Clean and show description (first paragraph or truncated)
-        let desc = entry.description || 'No description available.';
-        // Clean OCR artifacts
-        desc = desc.replace(/\n+/g, ' ').replace(/\s+/g, ' ');
-        // Truncate to reasonable length
-        if (desc.length > 400) {
-            desc = desc.substring(0, 400) + '...';
-        }
-        descEl.textContent = desc;
-
-        // Show bit fields if available
-        if (entry.bits && entry.bits.length > 0) {
-            bitsContainer.style.display = 'block';
-            bitsEl.innerHTML = '';
-            entry.bits.forEach(bit => {
-                const li = document.createElement('li');
-                const bitLabel = bit.bit_end !== null && bit.bit_end !== undefined
-                    ? `Bits ${bit.bit}-${bit.bit_end}`
-                    : `Bit ${bit.bit}`;
-                // Use textContent to avoid HTML injection from JSON data.
-                const labelSpan = document.createElement('span');
-                labelSpan.className = 'label';
-                labelSpan.textContent = `${bitLabel}:`;
-                li.appendChild(labelSpan);
-                li.appendChild(document.createTextNode(' ' + (bit.description || '')));
-                bitsEl.appendChild(li);
-            });
-        } else {
-            bitsContainer.style.display = 'none';
-        }
+    //
+    // Fill the details panel; parts left out are hidden. The introduction
+    // is the panel's resting state.
+    //
+    function showDetails({ name, address, title = '', description, bits = [] }, isIntroduction = false) {
+        detailElements.name.textContent = name;
+        detailElements.address.textContent = address;
+        detailElements.title.textContent = title;
+        detailElements.title.style.display = title ? 'block' : 'none';
+        detailElements.description.textContent = description;
+        detailElements.bits.innerHTML = '';
+        detailElements.bitsContainer.style.display = bits.length ? 'block' : 'none';
+        workspace?.classList.toggle('has-details', !isIntroduction);
+        bits.forEach(bit => {
+            const li = document.createElement('li');
+            const bitLabel = bit.bit_end !== null && bit.bit_end !== undefined
+                ? `Bits ${bit.bit}-${bit.bit_end}`
+                : `Bit ${bit.bit}`;
+            // Use textContent to avoid HTML injection from JSON data.
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'label';
+            labelSpan.textContent = `${bitLabel}:`;
+            li.appendChild(labelSpan);
+            li.appendChild(document.createTextNode(' ' + (bit.description || '')));
+            detailElements.bits.appendChild(li);
+        });
     }
 
     //
     // Reset entry details to default state
     //
     function resetEntryDetails() {
-        const nameEl = document.getElementById('entry-name');
-        const addressEl = document.getElementById('entry-address');
-        const titleEl = document.getElementById('entry-title');
-        const descEl = document.getElementById('entry-description');
-        const bitsContainer = document.getElementById('entry-bits-container');
+        showDetails(introduction, true);
+        markShown(null);
+    }
 
-        nameEl.textContent = 'Memory Map';
-        addressEl.textContent = 'Focus, click or hover over cells for details';
-        titleEl.style.display = 'none';
-        descEl.textContent = 'The cells on the right of each memory region show documented memory locations from "Mapping the Commodore 64".';
-        bitsContainer.style.display = 'none';
+    //
+    // Find a location by label (EXTCOL), hex address ($D020 or D020) or
+    // decimal address (53280), as "Mapping the Commodore 64" gives both.
+    //
+    function setupFind() {
+        if (!findForm || !findInput) return;
+        const labels = document.getElementById('memory-labels');
+        const names = new Set(memoryEntries.map(entry => entry.name));
+        [...names].sort().forEach(name => {
+            const option = document.createElement('option');
+            option.value = name;
+            labels?.appendChild(option);
+        });
+        findForm.addEventListener('submit', event => {
+            event.preventDefault();
+            findLocation(findInput.value);
+        });
+        // Choosing a suggestion finds it at once.
+        findInput.addEventListener('input', () => {
+            if (names.has(findInput.value)) findLocation(findInput.value);
+        });
+    }
 
-        document.querySelectorAll('.mem-cell.active').forEach(c => c.classList.remove('active'));
+    //
+    // An address written unambiguously: $D020, 0xD020, 53280, or 0400 (the
+    // book writes decimal without leading zeros, so that is hex).
+    //
+    function explicitAddress(text) {
+        const hex = text.match(/^(?:\$|0x)([0-9a-f]{1,4})$/i) || text.match(/^(0[0-9a-f]{0,3})$/i);
+        if (hex) return parseInt(hex[1], 16);
+        return /^[1-9]\d{0,4}$/.test(text) && Number(text) <= 0xFFFF ? Number(text) : null;
+    }
+
+    // Plain hex such as D020, tried after labels, since FAC could be either.
+    function bareHexAddress(text) {
+        return /^[0-9a-f]{1,4}$/i.test(text) ? parseInt(text, 16) : null;
+    }
+
+    function findLocation(query) {
+        const text = query.trim();
+        if (!text) return;
+        const upper = text.toUpperCase();
+        const sorted = [...memoryEntries].sort((a, b) => a.address - b.address);
+        const atAddress = address => sorted.find(candidate => candidate.address === address)
+            ?? sorted.find(candidate => candidate.address <= address
+                && (candidate.address_end ?? candidate.address) >= address);
+
+        let address = null;
+        let entry = sorted.find(candidate => candidate.name.toUpperCase() === upper);
+        if (!entry) {
+            address = explicitAddress(text);
+            if (address === null) {
+                entry = sorted.find(candidate => candidate.name.toUpperCase().startsWith(upper));
+                if (!entry) address = bareHexAddress(text);
+            }
+            if (address !== null) entry = atAddress(address);
+        }
+        if (!entry && address !== null) {
+            const region = findRegionForRange(getMemoryLayout(), address, address);
+            showRegionInfo(region);
+            markShown(`cpu-${region.start}`);
+            revealShown();
+            return;
+        }
+        entry ??= sorted.find(candidate => candidate.title?.toUpperCase().includes(upper));
+        if (!entry) {
+            showDetails({
+                name: 'Not found',
+                address: text,
+                description: 'No documented location matches. Try an address such as $D020 or 53280, or a label such as CHROUT.'
+            });
+            markShown(null);
+            return;
+        }
+        showEntryDetails(entry);
+        markShown(`entry-${entry.address}-${entry.name}`);
+        revealShown();
+    }
+
+    // Scroll the marked cell into view, if the current banking shows it.
+    function revealShown() {
+        [...memoryTableBody.querySelectorAll('[data-focus-key]')]
+            .find(cell => cell.dataset.focusKey === shownKey)
+            ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
 });
