@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Commodore 64 Memory Map &amp; Banking Explorer | 64Ready{% endblock %}
-{% block description %}Explore the Commodore 64 memory map. See how 64KB of RAM, BASIC and KERNAL ROMs, VIC-II, SID, and CIA registers are banked into the 6510's address space.{% endblock %}
+{% block description %}Explore the Commodore 64 memory map. See how 64 KB of RAM, the BASIC and KERNAL ROMs, and the VIC-II, SID and CIA registers are banked into the 6510’s address space.{% endblock %}
 {% block heading %}Commodore 64 Memory Map{% endblock %}
 
 {% block content %}
@@ -15,7 +15,7 @@
             </div>
             <div class="panel-body banking-controls-body">
                 <div class="control-group">
-                    <h3>CPU PORT ($01)</h3>
+                    <h3>CPU port ($01)</h3>
                     <div class="bit-controls">
                         <button type="button" class="bit-btn active" data-bit="loram" aria-pressed="true" title="LORAM: with HIRAM, selects BASIC ROM at $A000 (key 1)">
                             <span class="bit-number">BIT 0</span>
@@ -41,7 +41,7 @@
                 </div>
                 
                 <div class="control-group">
-                    <h3>CARTRIDGE LINES</h3>
+                    <h3>Cartridge lines</h3>
                     <div class="signal-controls">
                         <button type="button" class="signal-btn" data-signal="game" aria-pressed="false" title="Pull /GAME low; pressed means asserted">
                             <span class="signal-name">/GAME</span>
@@ -56,7 +56,7 @@
                 </div>
                 
                 <div class="control-group">
-                    <h3>QUICK PRESETS</h3>
+                    <h3>Quick presets</h3>
                     <div class="presets">
                         <button type="button" class="preset-btn active" data-preset="default" aria-pressed="true">
                             <span class="preset-name">DEFAULT <code>$37</code></span>
@@ -86,7 +86,7 @@
                 </div>
                 
                 <div class="control-group">
-                    <h3>VIC-II BANK ($DD00)</h3>
+                    <h3>VIC-II bank ($DD00)</h3>
                     <div class="vic-bank-controls">
                         <button type="button" class="vic-bank-btn active" data-bank="0" aria-pressed="true" title="Bank 0: $0000-$3FFF">
                             <span class="bank-num">0</span>
@@ -191,27 +191,27 @@
     
     <div class="info-columns" data-reading="grid">
         <div class="info-column" data-reading="panel">
-            <h3>Zero Page & Stack</h3>
-            <p><strong>$0000-$00FF:</strong> Zero Page - Fast access area for BASIC and KERNAL. The 6510 can address these bytes with shorter, faster instructions.</p>
-            <p><strong>$0100-$01FF:</strong> Hardware Stack - Used for subroutine return addresses and register saves. Grows downward from $01FF.</p>
+            <h3>Zero page and stack</h3>
+            <p><strong>$0000-$00FF:</strong> Zero page — a fast-access area for BASIC and the KERNAL. The 6510 can address these bytes with shorter, faster instructions.</p>
+            <p><strong>$0100-$01FF:</strong> Hardware stack — subroutine return addresses and saved registers. It grows downward from $01FF.</p>
         </div>
         
         <div class="info-column" data-reading="panel">
-            <h3>BASIC Program Area</h3>
-            <p><strong>$0200-$9FFF:</strong> Main RAM - System workspaces, BASIC programs, variables, and data. Cartridge modes can replace or disconnect parts of this area.</p>
-            <p><strong>$0400-$07FF:</strong> Default screen block: 1000 screen codes and sprite pointers at $07F8-$07FF. Color RAM is separate, at $D800.</p>
-            <p><strong>$0801:</strong> Start of BASIC text - where programs are stored.</p>
+            <h3>BASIC program area</h3>
+            <p><strong>$0200-$9FFF:</strong> Main RAM — system workspaces, BASIC programs, variables and data. Cartridge modes can replace or disconnect parts of this area.</p>
+            <p><strong>$0400-$07FF:</strong> Default screen block: 1000 screen codes, and sprite pointers at $07F8-$07FF. Colour RAM is separate, at $D800.</p>
+            <p><strong>$0801:</strong> Start of BASIC text, where programs are stored.</p>
         </div>
         
         <div class="info-column" data-reading="panel">
-            <h3>ROM Areas</h3>
-            <p><strong>$A000-$BFFF:</strong> BASIC ROM (8KB) - Contains the BASIC V2 interpreter. Requires both LORAM and HIRAM.</p>
-            <p><strong>$E000-$FFFF:</strong> KERNAL ROM (8KB) - The operating system with I/O routines and interrupt handlers. Controlled by HIRAM bit.</p>
+            <h3>ROM areas</h3>
+            <p><strong>$A000-$BFFF:</strong> BASIC ROM (8 KB) — the BASIC V2 interpreter. It needs both LORAM and HIRAM.</p>
+            <p><strong>$E000-$FFFF:</strong> KERNAL ROM (8 KB) — the operating system, with its I/O routines and interrupt handlers. The HIRAM bit controls it.</p>
         </div>
         
         <div class="info-column" data-reading="panel">
-            <h3>I/O & Character ROM</h3>
-            <p><strong>$D000-$DFFF:</strong> I/O Area - VIC-II ($D000), SID ($D400), Color RAM ($D800), CIA 1 ($DC00), CIA 2 ($DD00).</p>
+            <h3>I/O and character ROM</h3>
+            <p><strong>$D000-$DFFF:</strong> I/O area — VIC-II ($D000), SID ($D400), colour RAM ($D800), CIA 1 ($DC00) and CIA 2 ($DD00).</p>
             <p>With LORAM or HIRAM high, CHAREN selects I/O (1) or character ROM (0). With both low, RAM is visible. Cartridge modes modify these rules; Ultimax leaves I/O visible and disconnects RAM in its unmapped regions.</p>
         </div>
     </div>
@@ -219,5 +219,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/memmap.js') }}"></script>
+<script src="{{ url_for('static', filename='js/memmap.js', v=ASSET_VERSION) }}"></script>
 {% endblock %}

@@ -231,6 +231,10 @@ export class Cartridge {
     // @returns {boolean} True if loaded successfully
     //
     load(data) {
+        if (!data || data.byteLength < CRT_HEADER.CHIPS_START) {
+            console.error('CRT file too short for header');
+            return false;
+        }
         const view = new DataView(data);
         const bytes = new Uint8Array(data);
 
@@ -246,6 +250,10 @@ export class Cartridge {
 
         // Parse header
         const headerLength = view.getUint32(CRT_HEADER.HEADER_LENGTH, false);
+        if (headerLength < CRT_HEADER.CHIPS_START || headerLength > data.byteLength) {
+            console.error('Invalid CRT header length:', headerLength);
+            return false;
+        }
         this.version.major = bytes[CRT_HEADER.VERSION];
         this.version.minor = bytes[CRT_HEADER.VERSION + 1];
         this.hardwareType = view.getUint16(CRT_HEADER.HARDWARE_TYPE, false);
@@ -264,15 +272,15 @@ export class Cartridge {
             this.name += String.fromCharCode(c);
         }
 
-        console.log(`Loading CRT: "${this.name}" (${CARTRIDGE_TYPE_NAMES[this.hardwareType] || 'Unknown'})`);
-        console.log(`  Version: ${this.version.major}.${this.version.minor}`);
-        console.log(`  EXROM: ${this.exrom}, GAME: ${this.game}`);
-
         // Parse CHIP packets
         this.banks = [];
         let offset = headerLength;
 
         while (offset < data.byteLength) {
+            if (offset + CHIP_HEADER.ROM_DATA > data.byteLength) {
+                console.error(`Truncated CHIP header at offset ${offset}`);
+                break;
+            }
             // Check for CHIP signature
             const chipSig = String.fromCharCode(
                 bytes[offset], bytes[offset + 1],
@@ -311,8 +319,6 @@ export class Cartridge {
 
             this.banks.push(bank);
 
-            console.log(`  CHIP: Bank ${bankNumber}, $${loadAddress.toString(16).toUpperCase()}, ${romSize} bytes`);
-
             offset += packetLength;
         }
 
@@ -320,6 +326,12 @@ export class Cartridge {
             console.error('No CHIP packets found in CRT file');
             return false;
         }
+
+        const totalBytes = this.banks.reduce((sum, bank) => sum + bank.size, 0);
+        console.log(
+            `Loaded CRT: "${this.name}" (${CARTRIDGE_TYPE_NAMES[this.hardwareType] || 'Unknown'}, ` +
+            `${this.banks.length} bank${this.banks.length === 1 ? '' : 's'}, ${totalBytes} bytes)`
+        );
 
         // Initialize cartridge state
         this.enabled = true;
@@ -392,19 +404,17 @@ export class Cartridge {
     read(addr) {
         if (!this.enabled) return null;
 
-        const config = this.getMemoryConfig();
-
-        // Check ROML range ($8000-$9FFF)
-        if (config.romlAddr !== null && this.romlBank && addr >= 0x8000 && addr <= 0x9FFF) {
+        // Check ROML range ($8000-$9FFF): mapped whenever EXROM=0 or GAME=0
+        if ((this.exrom === 0 || this.game === 0) && this.romlBank && addr >= 0x8000 && addr <= 0x9FFF) {
             const offset = addr - 0x8000;
             if (offset < this.romlBank.size) {
                 return this.romlBank.data[offset];
             }
         }
 
-        // Check ROMH range ($A000-$BFFF or $E000-$FFFF depending on mode)
-        if (this.romhBank) {
-            if (config.romhAddr === 0xA000 && addr >= 0xA000 && addr <= 0xBFFF) {
+        // Check ROMH range ($A000-$BFFF in 16K mode, $E000-$FFFF in Ultimax mode)
+        if (this.romhBank && this.game === 0) {
+            if (this.exrom === 0 && addr >= 0xA000 && addr <= 0xBFFF) {
                 // For 16KB banks loaded at $8000, ROMH data is at offset $2000
                 if (this.romhBank.loadAddress === 0x8000 && this.romhBank.size === 16384) {
                     const offset = 0x2000 + (addr - 0xA000);
@@ -418,12 +428,12 @@ export class Cartridge {
                         return this.romhBank.data[offset];
                     }
                 }
-            } else if (config.romhAddr === 0xE000 && addr >= 0xE000 && addr <= 0xFFFF) {
-                // Ultimax mode: ROMH appears at $E000-$FFFF
-                // EasyFlash stores banks at $A000 in CRT but they map to $E000 in Ultimax
-                // Always use $E000 as the base for offset calculation in Ultimax mode
-                const offset = addr - 0xE000;
-                if (offset < this.romhBank.size) {
+            } else if (this.exrom === 1 && addr >= 0xE000 && addr <= 0xFFFF) {
+                // Ultimax mode: 8KB ROMH sits at $E000-$FFFF (including EasyFlash
+                // banks tagged $A000); 4KB Ultimax ROMs loaded at $F000 sit at $F000-$FFFF.
+                const base = this.romhBank.loadAddress === 0xF000 ? 0xF000 : 0xE000;
+                const offset = addr - base;
+                if (offset >= 0 && offset < this.romhBank.size) {
                     return this.romhBank.data[offset];
                 }
             }
@@ -438,7 +448,13 @@ export class Cartridge {
     // @param {number} value - Value written
     //
     write(addr, value) {
-        if (!this.enabled) return;
+        if (this.banks.length === 0) return;
+        // WarpSpeed and Simons Basic can re-enable themselves after being turned off.
+        if (!this.enabled &&
+            this.hardwareType !== CARTRIDGE_TYPE.WARPSPEED &&
+            this.hardwareType !== CARTRIDGE_TYPE.SIMONS_BASIC) {
+            return;
+        }
 
         // Handle bank switching based on cartridge type
         switch (this.hardwareType) {
@@ -713,7 +729,8 @@ export class Cartridge {
             return this.romhBank !== null;
         }
         if (config.romhAddr === 0xE000 && addr >= 0xE000 && addr <= 0xFFFF) {
-            return this.romhBank !== null;
+            if (this.romhBank === null) return false;
+            return this.romhBank.loadAddress !== 0xF000 || addr >= 0xF000;
         }
 
         return false;

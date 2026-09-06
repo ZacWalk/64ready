@@ -19,7 +19,10 @@ from tests.test_utils import (
 @pytest.fixture(scope="module")
 def language_context():
     ctx = create_mini_racer_context()
-    load_js_modules(ctx, ["assembler.js", "basic-tokenizer.js", "debugger.js"])
+    load_js_modules(
+        ctx,
+        ["assembler.js", "basic-tokenizer.js", "debugger.js", "comment-concepts.js"],
+    )
     editor = (JS_DIR / "editor.js").read_text(encoding="utf-8")
     editor = re.sub(r"(?ms)^import\s+.*?;\s*", "", editor)
     ctx.eval(strip_es6_imports_exports(editor))
@@ -620,3 +623,42 @@ def test_assembler_reports_mistakes_on_their_line(
         error["lineNum"] == line and message in error["message"]
         for error in result["errors"]
     ), result["errors"]
+
+
+def test_basic_validate_ignores_rem_and_data_contents(language_context):
+    result = eval_json(
+        language_context,
+        """(() => {
+            const t = new BASICTokenizer();
+            return {
+                remClean: t.validate('10 REM 1) STEP ONE, THEN PRINT "HI {NOTACODE}'),
+                dataClean: t.validate('10 DATA (A, B, "OPEN:20 PRINT "OK"'),
+                codeError: t.validate('10 PRINT (1+2 : REM )')
+            };
+        })()""",
+    )
+    assert result["remClean"] == []
+    assert result["dataClean"] == []
+    assert any(e["type"] == "error" for e in result["codeError"])
+
+
+def test_assembler_wraps_relative_disassembly_and_supports_unary_plus(
+    language_context,
+):
+    result = eval_json(
+        language_context,
+        """(() => {
+            const asm = new Assembler();
+            const res = asm.assemble('*=$C000\\nVAL = $1234\\nLDA #(+1 + (<VAL))\\nLDX #(>VAL) + 1');
+            const mem = new Uint8Array(65536);
+            mem[0xFFFE] = 0xD0; // BNE +2 -> wraps to $0002
+            mem[0xFFFF] = 0x02;
+            const dis = disassembleInstruction(mem, 0xFFFE);
+            return {success: res.success, bytes: Array.from(res.bytes), text: dis.text};
+        })()""",
+    )
+    assert result == {
+        "success": True,
+        "bytes": [0xA9, 0x35, 0xA2, 0x13],
+        "text": "BNE $0002",
+    }

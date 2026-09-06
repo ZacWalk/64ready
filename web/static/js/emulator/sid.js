@@ -152,23 +152,74 @@ function kaiserOrder(transition) {
 // `taps` samples are always contiguous and a dot product never wraps.
 //
 
+// Cached immutable filter coefficient tables keyed by "clock:sampleRate" so
+// creating new C64Machine/SID instances or switching tracks does not recompute
+// ~20,000 Bessel/sinc evaluations every time.
+const RESAMPLER_TABLE_CACHE = new Map();
+
+function getResamplerTables(clockFrequency, samplingFrequency) {
+    const key = `${clockFrequency}:${samplingFrequency}`;
+    let cached = RESAMPLER_TABLE_CACHE.get(key);
+    if (cached) return cached;
+
+    const passband = samplingFrequency > 44000 ? 20000 : samplingFrequency * 0.45;
+    // libsidplayfp's intermediate rate (after Laurent Ganier), rounded down
+    // to a whole decimation factor and kept at or above the output rate.
+    const intermediate = 2 * passband + Math.sqrt(2 * passband * clockFrequency *
+        (samplingFrequency - 2 * passband) / samplingFrequency);
+    const factor = Math.max(1, Math.min(Math.floor(clockFrequency / intermediate),
+        Math.floor(clockFrequency / samplingFrequency)));
+
+    // Stage 1: low-pass decimation FIR
+    const decTransition = 2 * Math.PI * (clockFrequency / factor - 2 * passband) / clockFrequency;
+    const decTaps = (Math.ceil(kaiserOrder(decTransition)) + 1) | 1;
+    const decHalf = (decTaps - 1) / 2;
+    const decCoefficients = new Float32Array(decTaps);
+    let decSum = 0;
+    for (let i = 0; i < decTaps; i++) {
+        decCoefficients[i] = windowedSinc(i - decHalf, factor, decHalf + 1);
+        decSum += decCoefficients[i];
+    }
+    for (let i = 0; i < decTaps; i++) decCoefficients[i] /= decSum;
+    const decSize = 1 << Math.ceil(Math.log2(decTaps + 1));
+
+    // Stage 2: polyphase sinc interpolator
+    const inputRate = clockFrequency / factor;
+    const ratio = inputRate / samplingFrequency;
+    const polyTransition = 2 * Math.PI * (1 - 2 * passband / samplingFrequency);
+    let order = Math.round(kaiserOrder(polyTransition));
+    order += order & 1;
+    const polyTaps = ((order * ratio) | 0) + 1 | 1;
+    const polyHalf = (polyTaps - 1) / 2;
+    const phases = Math.ceil(Math.sqrt(1.234 * (1 << 16)) / ratio);
+    const polyTable = new Float32Array(phases * polyTaps);
+    for (let p = 0; p < phases; p++) {
+        let sum = 0;
+        for (let j = 0; j < polyTaps; j++) {
+            polyTable[p * polyTaps + j] = windowedSinc(j - polyHalf - p / phases, ratio, polyHalf);
+            sum += polyTable[p * polyTaps + j];
+        }
+        for (let j = 0; j < polyTaps; j++) polyTable[p * polyTaps + j] /= sum;
+    }
+    const polySize = 1 << Math.ceil(Math.log2(polyTaps + 2));
+
+    cached = {
+        factor, decTaps, decCoefficients, decSize,
+        ratio, polyTaps, phases, polyTable, polySize,
+        // Cycles of silence needed to completely flush both FIR histories.
+        drainCycles: decTaps + polyTaps * factor + 2 * factor
+    };
+    RESAMPLER_TABLE_CACHE.set(key, cached);
+    return cached;
+}
+
 // Stage 1: low-pass, then keep every `factor`-th sample.
 class DecimationStage {
-    constructor(inputRate, factor, passband) {
-        this.factor = factor;
-        // Content above (outputRate - passband) would fold into the passband.
-        const transition = 2 * Math.PI * (inputRate / factor - 2 * passband) / inputRate;
-        const taps = (Math.ceil(kaiserOrder(transition)) + 1) | 1;
-        const half = (taps - 1) / 2;
-        this.taps = taps;
-        this.coefficients = new Float32Array(taps);
-        let sum = 0;
-        for (let i = 0; i < taps; i++) {
-            this.coefficients[i] = windowedSinc(i - half, factor, half + 1);
-            sum += this.coefficients[i];
-        }
-        for (let i = 0; i < taps; i++) this.coefficients[i] /= sum;
-        this.size = 1 << Math.ceil(Math.log2(taps + 1));
+    constructor(spec) {
+        this.factor = spec.factor;
+        this.taps = spec.decTaps;
+        this.coefficients = spec.decCoefficients;
+        this.size = spec.decSize;
         this.history = new Float32Array(2 * this.size);
         this.reset();
     }
@@ -202,31 +253,12 @@ class DecimationStage {
 // Stage 2: libsidplayfp's SincResampler. Each output interpolates between
 // the two precomputed filter phases nearest its fractional position.
 class PolyphaseStage {
-    constructor(inputRate, outputRate, passband) {
-        const ratio = inputRate / outputRate;
-        // From the passband edge to its mirror image above the output Nyquist
-        // frequency, where the sinc is centred. In output samples.
-        const transition = 2 * Math.PI * (1 - 2 * passband / outputRate);
-        let order = Math.round(kaiserOrder(transition));
-        order += order & 1;
-        const taps = ((order * ratio) | 0) + 1 | 1;
-        const half = (taps - 1) / 2;
-        // Enough phases that interpolating between them stays below 16-bit error.
-        const phases = Math.ceil(Math.sqrt(1.234 * (1 << 16)) / ratio);
-        const table = new Float32Array(phases * taps);
-        for (let p = 0; p < phases; p++) {
-            let sum = 0;
-            for (let j = 0; j < taps; j++) {
-                table[p * taps + j] = windowedSinc(j - half - p / phases, ratio, half);
-                sum += table[p * taps + j];
-            }
-            for (let j = 0; j < taps; j++) table[p * taps + j] /= sum;
-        }
-        this.ratio = ratio;
-        this.taps = taps;
-        this.phases = phases;
-        this.table = table;
-        this.size = 1 << Math.ceil(Math.log2(taps + 2));
+    constructor(spec) {
+        this.ratio = spec.ratio;
+        this.taps = spec.polyTaps;
+        this.phases = spec.phases;
+        this.table = spec.polyTable;
+        this.size = spec.polySize;
         this.history = new Float32Array(2 * this.size);
         this.reset();
     }
@@ -279,31 +311,72 @@ class PolyphaseStage {
 
 export class SidResampler {
     constructor(clockFrequency, samplingFrequency) {
-        const passband = samplingFrequency > 44000 ? 20000 : samplingFrequency * 0.45;
-        // libsidplayfp's intermediate rate (after Laurent Ganier), rounded down
-        // to a whole decimation factor and kept at or above the output rate.
-        const intermediate = 2 * passband + Math.sqrt(2 * passband * clockFrequency *
-            (samplingFrequency - 2 * passband) / samplingFrequency);
-        const factor = Math.max(1, Math.min(Math.floor(clockFrequency / intermediate),
-            Math.floor(clockFrequency / samplingFrequency)));
-        this.decimator = new DecimationStage(clockFrequency, factor, passband);
-        this.interpolator = new PolyphaseStage(clockFrequency / factor, samplingFrequency, passband);
+        const spec = getResamplerTables(clockFrequency, samplingFrequency);
+        this.decimator = new DecimationStage(spec);
+        this.interpolator = new PolyphaseStage(spec);
+        this.drainCycles = spec.drainCycles;
+        this.silentCycles = spec.drainCycles;
         this.output = 0;
     }
 
     reset() {
         this.decimator.reset();
         this.interpolator.reset();
+        this.silentCycles = this.drainCycles;
         this.output = 0;
     }
 
     // Feed one sample at the clock rate; true when an output sample is ready.
     input(sample) {
+        if (sample === 0) {
+            if (this.silentCycles >= this.drainCycles) {
+                const dec = this.decimator;
+                if (++dec.phase < dec.factor) return false;
+                dec.phase = 0;
+                const poly = this.interpolator;
+                let ready = false;
+                if (poly.position < 1) {
+                    this.output = 0;
+                    poly.position += poly.ratio;
+                    ready = true;
+                }
+                poly.position -= 1;
+                return ready;
+            }
+            this.silentCycles++;
+        } else {
+            this.silentCycles = 0;
+        }
         if (!this.decimator.input(sample) || !this.interpolator.input(this.decimator.output)) {
             return false;
         }
         this.output = this.interpolator.output;
         return true;
+    }
+
+    // Advance `cycles` of guaranteed-zero input once history is already drained,
+    // writing exact zero samples to buf[offset..] and returning how many were written.
+    advanceSilent(cycles, buf, offset) {
+        const dec = this.decimator;
+        const total = dec.phase + cycles;
+        const decTicks = (total / dec.factor) | 0;
+        dec.phase = total - decTicks * dec.factor;
+        if (decTicks === 0) return 0;
+
+        const poly = this.interpolator;
+        let written = 0;
+        let pos = poly.position;
+        const ratio = poly.ratio;
+        for (let i = 0; i < decTicks; i++) {
+            if (pos < 1) {
+                buf[offset + written++] = 0;
+                pos += ratio;
+            }
+            pos -= 1;
+        }
+        poly.position = pos;
+        this.output = 0;
+        return written;
     }
 }
 
@@ -357,7 +430,7 @@ const OSC_DAC_BITS = 12;
 const OSC_DAC_ZERO_6581 = 0x380;
 
 export class SID {
-    constructor() {
+    constructor(options = {}) {
         this.voice = [new Voice(), new Voice(), new Voice()];
         this.voice[0].setOtherVoices(this.voice[2], this.voice[1]);
         this.voice[1].setOtherVoices(this.voice[0], this.voice[2]);
@@ -371,13 +444,18 @@ export class SID {
         this.envDAC = new Float32Array(1 << ENV_DAC_BITS);
         this.oscDAC = new Float32Array(1 << OSC_DAC_BITS);
 
-        this.clockFrequency = 985248;
-        this.samplingFrequency = 44100;
+        this.clockFrequency = options.clockFrequency || 985248;
+        this.samplingFrequency = options.sampleRate || 44100;
+        if (this.clockFrequency !== 985248) {
+            this.externalFilter.setClockFrequency(this.clockFrequency);
+            this.filter6581.setClockFrequency(this.clockFrequency);
+            this.filter8580.setClockFrequency(this.clockFrequency);
+        }
         this.resampler = new SidResampler(this.clockFrequency, this.samplingFrequency);
 
-        this.model = ChipModel.MOS8580;
+        this.model = options.chipModel || ChipModel.MOS8580;
         this.cws = CombinedWaveforms.AVERAGE;
-        this.modelTTL = BUS_TTL_8580;
+        this.modelTTL = this.model === ChipModel.MOS6581 ? BUS_TTL_6581 : BUS_TTL_8580;
 
         this.busValue = 0;
         this.busValueTtl = 0;
@@ -387,7 +465,7 @@ export class SID {
         this.writeQueueIndex = 0;  // Index pointer to avoid shift() overhead
         this.currentCycle = 0;
 
-        this.setChipModel(ChipModel.MOS8580);
+        this.setChipModel(this.model);
         this.reset();
     }
 
@@ -591,14 +669,27 @@ export class SID {
     }
 
     beginFrame() {
-        // Reset queue index and sort pending writes
+        // Reset queue index and sort pending writes only when out of order
         this.writeQueueIndex = 0;
-        this.writeQueue.sort((a, b) => a.cycle - b.cycle);
+        const len = this.writeQueue.length;
+        if (len > 1) {
+            let sorted = true;
+            for (let i = 1; i < len; i++) {
+                if (this.writeQueue[i].cycle < this.writeQueue[i - 1].cycle) {
+                    sorted = false;
+                    break;
+                }
+            }
+            if (!sorted) this.writeQueue.sort((a, b) => a.cycle - b.cycle);
+        }
     }
 
     // The filters' cutoff coefficients and the output stage depend on the
     // clock, so a change of video standard rebuilds them with the resampler.
     setSamplingParameters(clockFrequency, method, samplingFrequency) {
+        if (clockFrequency === this.clockFrequency && samplingFrequency === this.samplingFrequency) {
+            return;
+        }
         this.clockFrequency = clockFrequency;
         this.samplingFrequency = samplingFrequency;
         this.externalFilter.setClockFrequency(clockFrequency);
@@ -607,9 +698,23 @@ export class SID {
         this.resampler = new SidResampler(clockFrequency, samplingFrequency);
     }
 
-    clock(cycles, buf, startCycle = 0) {
+    // True when the analog mixer, filter, output stage and FIR resampler are
+    // all settled at zero, so we can skip the 2-stage Kaiser FIR dot products
+    // while still clocking oscillators and envelopes cycle-accurately.
+    isOutputSilent() {
+        const filter = this.filter;
+        if (filter.vol !== 0) return false;
+        if (Math.abs(filter.Vlp) >= 1e-7 || Math.abs(filter.Vbp) >= 1e-7 || Math.abs(filter.Vhp) >= 1e-7) {
+            return false;
+        }
+        const ext = this.externalFilter;
+        return Math.abs(ext.Vlp) < 1e-7 && Math.abs(ext.Vhp) < 1e-7
+            && this.resampler.silentCycles >= this.resampler.drainCycles;
+    }
+
+    clock(cycles, buf, startCycle = 0, bufOffset = 0) {
         this.ageBusValue(cycles);
-        let s = 0;
+        let s = bufOffset;
         const endCycle = startCycle + cycles;
         let currentCycle = startCycle;
 
@@ -644,16 +749,40 @@ export class SID {
                 continue;
             }
 
-            for (let i = 0; i < cyclesToRun; i++) {
-                w0.clock();
-                w1.clock();
-                w2.clock();
-                e0.clock();
-                e1.clock();
-                e2.clock();
+            if (this.isOutputSilent()) {
+                // Keep voice & envelope state cycle-exact (ADSR LFSR, noise writeback,
+                // floating decay) while skipping the filter & Kaiser FIR dot products.
+                const anyWaveActive = w0.waveform !== 0 || w1.waveform !== 0 || w2.waveform !== 0
+                    || w0.freq !== 0 || w1.freq !== 0 || w2.freq !== 0
+                    || w0.test || w1.test || w2.test
+                    || w0.floatingOutputTtl !== 0 || w1.floatingOutputTtl !== 0 || w2.floatingOutputTtl !== 0;
+                for (let i = 0; i < cyclesToRun; i++) {
+                    if (anyWaveActive) {
+                        w0.clock(); w1.clock(); w2.clock();
+                        w0.output(); w1.output(); w2.output();
+                    }
+                    e0.clock();
+                    e1.clock();
+                    e2.clock();
+                }
+                s += resampler.advanceSilent(cyclesToRun, buf, s);
+            } else {
+                const drainSilence = filter.vol === 0
+                    && Math.abs(externalFilter.Vlp) < 1e-7
+                    && Math.abs(externalFilter.Vhp) < 1e-7;
+                for (let i = 0; i < cyclesToRun; i++) {
+                    w0.clock();
+                    w1.clock();
+                    w2.clock();
+                    e0.clock();
+                    e1.clock();
+                    e2.clock();
 
-                if (resampler.input(externalFilter.clock(filter.clock(v0, v1, v2)))) {
-                    buf[s++] = softClip(resampler.output * SID_OUTPUT_SCALE);
+                    const analog = filter.clock(v0, v1, v2);
+                    const sample = drainSilence ? 0 : externalFilter.clock(analog);
+                    if (resampler.input(sample)) {
+                        buf[s++] = softClip(resampler.output * SID_OUTPUT_SCALE);
+                    }
                 }
             }
 
@@ -672,30 +801,66 @@ export class SID {
         }
 
         this.currentCycle = endCycle;
-        return s;
+        return s - bufOffset;
     }
 
-    clockSilent(cycles) {
+    // Clock oscillators and Voice 3 envelope without audio resampling. Used when
+    // audio is muted/warping so $D41B (OSC3 RNG) and $D41C (ENV3) remain live.
+    clockSilent(cycles, startCycle = null) {
         this.ageBusValue(cycles);
-        while (cycles > 0) {
-            const deltaT = Math.min(this.nextVoiceSync, cycles);
-            if (deltaT > 0) {
-                for (let i = 0; i < deltaT; i++) {
-                    this.voice[0].wave().clock();
-                    this.voice[1].wave().clock();
-                    this.voice[2].wave().clock();
-                    this.voice[0].wave().output();
-                    this.voice[1].wave().output();
-                    this.voice[2].wave().output();
-                    this.voice[2].envelope().clock();
-                }
-                cycles -= deltaT;
-                this.nextVoiceSync -= deltaT;
+        const writeQueue = this.writeQueue;
+        let currentCycle = startCycle !== null ? startCycle : this.currentCycle;
+        const endCycle = currentCycle + cycles;
+
+        const w0 = this.voice[0].wave();
+        const w1 = this.voice[1].wave();
+        const w2 = this.voice[2].wave();
+        const e2 = this.voice[2].envelope();
+
+        while (currentCycle < endCycle) {
+            while (this.writeQueueIndex < writeQueue.length && writeQueue[this.writeQueueIndex].cycle <= currentCycle) {
+                const cmd = writeQueue[this.writeQueueIndex++];
+                this.applyRegisterWrite(cmd.offset, cmd.value);
             }
-            if (this.nextVoiceSync === 0) {
+
+            let nextEventCycle = endCycle;
+            if (this.writeQueueIndex < writeQueue.length) {
+                nextEventCycle = Math.min(nextEventCycle, writeQueue[this.writeQueueIndex].cycle);
+            }
+
+            const deltaT = Math.min(this.nextVoiceSync, nextEventCycle - currentCycle);
+            if (deltaT <= 0) {
+                currentCycle++;
+                continue;
+            }
+
+            // Skip work when Voice 3 (and its sync/ring source Voice 2) are idle.
+            const v3Active = w2.freq !== 0 || w2.test || w2.floatingOutputTtl !== 0 || w2.shiftPipeline !== 0
+                || e2.counterEnabled || e2.statePipeline !== 0 || e2.envelopePipeline !== 0 || e2.exponentialPipeline !== 0
+                || ((w2.sync || w2.ringMsbMask !== 0) && (w1.freq !== 0 || w1.test));
+            if (v3Active) {
+                for (let i = 0; i < deltaT; i++) {
+                    w0.clock();
+                    w1.clock();
+                    w2.clock();
+                    w0.output();
+                    w1.output();
+                    w2.output();
+                    e2.clock();
+                }
+            }
+            currentCycle += deltaT;
+            this.nextVoiceSync -= deltaT;
+            if (this.nextVoiceSync <= 0) {
                 this.voiceSync(true);
             }
         }
+
+        if (this.writeQueueIndex >= writeQueue.length) {
+            writeQueue.length = 0;
+            this.writeQueueIndex = 0;
+        }
+        this.currentCycle = endCycle;
     }
 
     enableFilter(enable) {

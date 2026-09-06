@@ -41,6 +41,10 @@ export class MemoryViewer {
         this.programStart = programStart;
         this.address = programStart();
         this.previous = null;
+        this.buffers = [new Uint8Array(PAGE_BYTES), new Uint8Array(PAGE_BYTES)];
+        this.bufferIndex = 0;
+        this.renderedAddress = -1;
+        this.renderedValues = new Int16Array(PAGE_BYTES).fill(-1);
 
         this.input = container.querySelector('.memory-address');
         this.dump = container.querySelector('.memory-dump');
@@ -128,31 +132,41 @@ export class MemoryViewer {
         const machine = this.machine;
         const pc = machine.cpu.PC;
         const stackTop = 0x100 + machine.cpu.SP;
-        const values = new Uint8Array(PAGE_BYTES);
+        const values = this.buffers[this.bufferIndex];
+        this.bufferIndex ^= 1;
         for (let i = 0; i < PAGE_BYTES; i++) values[i] = machine.peek(this.address + i);
 
         if (document.activeElement !== this.input) {
-            this.input.value = '$' + hex(this.address, 4);
+            const addrText = '$' + hex(this.address, 4);
+            if (this.input.value !== addrText) this.input.value = addrText;
         }
+
+        const addressChanged = this.renderedAddress !== this.address;
+        this.renderedAddress = this.address;
 
         for (let row = 0; row < ROWS; row++) {
             const { label, bytes, text } = this.rows[row];
             const rowAddress = this.address + row * COLUMNS;
-            label.textContent = '$' + hex(rowAddress, 4);
+            if (addressChanged) label.textContent = '$' + hex(rowAddress, 4);
             let glyphs = '';
+            let rowDirty = addressChanged;
             for (let column = 0; column < COLUMNS; column++) {
                 const offset = row * COLUMNS + column;
                 const address = rowAddress + column;
                 const value = values[offset];
                 const cell = bytes[column];
-                cell.textContent = hex(value, 2);
-                cell.title = `$${hex(address, 4)} (${address}) = ${value} (%${value.toString(2).padStart(8, '0')})`;
+                if (addressChanged || this.renderedValues[offset] !== value) {
+                    this.renderedValues[offset] = value;
+                    cell.textContent = hex(value, 2);
+                    cell.title = `$${hex(address, 4)} (${address}) = ${value} (%${value.toString(2).padStart(8, '0')})`;
+                    rowDirty = true;
+                }
                 cell.classList.toggle('changed', this.previous !== null && this.previous[offset] !== value);
                 cell.classList.toggle('pc', address === pc);
                 cell.classList.toggle('stack', address > stackTop && address <= 0x1FF);
                 glyphs += petsciiGlyph(value);
             }
-            text.textContent = glyphs;
+            if (rowDirty) text.textContent = glyphs;
         }
         this.previous = values;
     }

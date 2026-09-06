@@ -125,6 +125,27 @@ def test_frame_budgets_do_not_discard_raster_overshoot(machine_context):
     assert result["rasterCycles"] == result["elapsed"] % 19656
 
 
+def test_frames_keep_ending_at_raster_line_zero(machine_context):
+    # A frame's last instruction runs past its budget, so the next frame runs
+    # that much less. Otherwise the end of each frame crept down the screen
+    # and the picture shown was torn, half new frame and half old.
+    latest = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            // INC $0300,X takes 7 cycles, so frames run over by up to 6
+            m.loadCode([0xFE, 0x00, 0x03, 0x4C, 0x00, 0x02], 0x0200);
+            let latest = 0;
+            for (let frame = 0; frame < 300; frame++) {
+                m.runFrame();
+                latest = Math.max(latest, m.vic.rasterCycle);
+            }
+            return latest;
+        })()""",
+    )
+    assert latest < 63
+
+
 @pytest.mark.parametrize(
     ("clock", "line_cycles", "frame_cycles"),
     [("CLOCK_PAL", 63, 19656), ("CLOCK_NTSC", 65, 17095)],
@@ -591,3 +612,176 @@ def test_legacy_cartridge_api_shares_mapping_without_resetting_ram(machine_conte
     assert result["basic"]
     assert result["remaining"] is None
     assert result["preservedRAM"] == 0x42
+
+
+def test_undocumented_nops_wrap_pc_within_16_bits(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            m.write(1, 0x30);
+            m.ram[0xFFFE] = 0x0C; // TOP abs (3 bytes)
+            m.cpu.PC = 0xFFFE;
+            m.cpu.step();
+            const topPC = m.cpu.PC;
+            m.ram[0xFFFF] = 0x04; // DOP zp (2 bytes)
+            m.cpu.PC = 0xFFFF;
+            m.cpu.step();
+            return {topPC, dopPC: m.cpu.PC};
+        })()""",
+    )
+    assert result == {"topPC": 0x0001, "dopPC": 0x0001}
+
+
+def test_cli_and_plp_delay_pending_irq_by_one_instruction(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            m.write(1, 0x35);
+            m.ram[0xFFFE] = 0x00; m.ram[0xFFFF] = 0x03;
+            m.ram[0x0300] = 0x40; // RTI
+            // CLI; LDA #$42; NOP
+            m.loadCode([0x58, 0xA9, 0x42, 0xEA], 0x0200);
+            m.cpu.PC = 0x0200;
+            m.cpu.P = 0x24; // I=1
+            m.cpu.triggerIRQ();
+            m.cpu.step(); // CLI
+            m.cpu.step(); // Must run LDA #$42 before servicing IRQ
+            const afterCliNext = {pc: m.cpu.PC, a: m.cpu.A};
+            m.cpu.step(); // Now takes IRQ to $0300
+            return {afterCliNext, irqPC: m.cpu.PC};
+        })()""",
+    )
+    assert result == {"afterCliNext": {"pc": 0x0203, "a": 0x42}, "irqPC": 0x0300}
+
+
+def test_shy_uses_base_high_byte_on_page_crossing(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            // SHY $10FF,X with X=2, Y=$FF: baseHi=$10, val=$FF & $11 = $11, crosses -> $1101
+            m.loadCode([0x9C, 0xFF, 0x10], 0x0200);
+            m.cpu.PC = 0x0200;
+            m.cpu.X = 0x02;
+            m.cpu.Y = 0xFF;
+            m.cpu.step();
+            return {atCorruptedAddr: m.ram[0x1101], atNextPage: m.ram[0x1101]};
+        })()""",
+    )
+    assert result["atCorruptedAddr"] == 0x11
+
+
+def test_step_advances_cia_timers_and_raster_irq(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            m.write(0xD011, 0x1B);
+            m.write(0xD012, 1);
+            m.write(0xD01A, 1);
+            m.write(0xDC04, 100);
+            m.write(0xDC05, 0);
+            m.write(0xDC0E, 0x11);
+            m.vic.rasterCycle = 60;
+            m.vic.lastRasterLine = 0;
+            m.step(); // JMP $0200 (3 cycles) -> crosses to raster line 1
+            return {
+                rasterLine: m.peek(0xD012),
+                rasterIRQ: !!(m.vic.irqStatus & 1),
+                timerA: m.cia1.timerACounter
+            };
+        })()""",
+    )
+    assert result == {"rasterLine": 1, "rasterIRQ": True, "timerA": 97}
+
+
+def test_muted_sid_voice3_rng_still_advances(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine({audioEnabled: false});
+            m.write(0xD40E, 0xFF);
+            m.write(0xD40F, 0xFF);
+            m.write(0xD412, 0x80); // Voice 3 noise
+            const values = new Set();
+            for (let i = 0; i < 10; i++) {
+                m.runFrame();
+                values.add(m.read(0xD41B));
+            }
+            return values.size;
+        })()""",
+    )
+    assert result > 1
+
+
+def test_cia2_clearing_icr_mask_keeps_latched_nmi_line_low(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine({cyclesPerFrame: 30});
+            m.write(0xDD06, 1);
+            m.write(0xDD07, 0);
+            m.write(0xDD0D, 0x82);
+            m.write(0xDD0F, 0x19);
+            m.runFrame();
+            const beforeMaskClear = m.cia2.nmiLine;
+            m.write(0xDD0D, 0x7F); // Clear mask without reading $DD0D
+            const afterMaskClear = m.cia2.nmiLine;
+            m.read(0xDD0D);
+            return {beforeMaskClear, afterMaskClear, afterAck: m.cia2.nmiLine};
+        })()""",
+    )
+    assert result == {
+        "beforeMaskClear": False,
+        "afterMaskClear": False,
+        "afterAck": True,
+    }
+
+
+def test_cartridge_4kb_ultimax_f000_truncated_header_and_warpspeed_reenable(
+    machine_context,
+):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            // 1. 4KB Ultimax ROMH loaded at $F000
+            const ultimax = new Uint8Array(0x40 + 16 + 0x1000);
+            const uv = new DataView(ultimax.buffer);
+            Array.from('C64 CARTRIDGE   ').forEach((c, i) => ultimax[i] = c.charCodeAt(0));
+            uv.setUint32(0x10, 0x40);
+            uv.setUint16(0x14, 0x0100);
+            uv.setUint16(0x16, 0);
+            ultimax[0x18] = 1; ultimax[0x19] = 0;
+            Array.from('CHIP').forEach((c, i) => ultimax[0x40 + i] = c.charCodeAt(0));
+            uv.setUint32(0x44, 16 + 0x1000);
+            uv.setUint16(0x4C, 0xF000);
+            uv.setUint16(0x4E, 0x1000);
+            ultimax[0x50 + 0x0FFC] = 0x34;
+            ultimax[0x50 + 0x0FFD] = 0xF1;
+            const c1 = new Cartridge();
+            const loaded4k = c1.load(ultimax.buffer);
+            const vec = loaded4k ? (c1.read(0xFFFC) | (c1.read(0xFFFD) << 8)) : null;
+
+            // 2. Truncated CRT with valid 16-byte signature returns false cleanly
+            const trunc = new Uint8Array(20);
+            Array.from('C64 CARTRIDGE   ').forEach((c, i) => trunc[i] = c.charCodeAt(0));
+            const truncLoaded = new Cartridge().load(trunc.buffer);
+
+            // 3. WarpSpeed can re-enable after disable
+            const m = regressionMachine();
+            m.loadCartridge(regressionCRT(16, 0, 1));
+            m.write(0xDF00, 0);
+            const disabled = m.cartridge.enabled;
+            m.write(0xDE00, 0);
+            const reenabled = m.cartridge.enabled;
+            return {vec, truncLoaded, disabled, reenabled};
+        })()""",
+    )
+    assert result == {
+        "vec": 0xF134,
+        "truncLoaded": False,
+        "disabled": False,
+        "reenabled": True,
+    }

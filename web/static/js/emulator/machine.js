@@ -29,7 +29,7 @@
 // @see https://www.turbo8bit.com/
 //
 
-import { MOS6510, FLAG_I } from './mos6510.js';
+import { MOS6510 } from './mos6510.js';
 import { SID, ChipModel, SamplingMethod } from './sid.js';
 import { rom_basic, rom_kernal, rom_chars } from './roms.js';
 import { Cartridge } from './cartridge.js';
@@ -55,17 +55,16 @@ const RASTER_TIMING_NTSC = Object.freeze({
     cyclesPerLine: 65, linesPerFrame: 263, cyclesPerFrame: CYCLES_PER_FRAME_NTSC
 });
 
+// Each raster line is drawn from the VIC-II registers as they stand at this
+// cycle of it, the middle of the 40-column display window (cycles 16-55 on
+// both PAL and NTSC). A write before it shows on this line, a later one from
+// the next: raster splits timed into the side borders land exactly, and a
+// write partway along a line shows wherever most of that line would have.
+const LINE_DRAW_CYCLE = 36;
+
 // Memory addresses
 const KEYBUF_LEN_ADDR = 0x00C6;
 const KEYBUF_ADDR = 0x0277;
-const RESET_VEC = 0xFFFC;
-
-// I/O base addresses (prefixed to avoid collision with sidplayer.js in tests)
-const C64_SID_BASE = 0xD400;
-const C64_SID_SIZE = 32;
-const C64_VIC_BASE = 0xD000;
-const C64_CIA1_BASE = 0xDC00;
-const C64_CIA2_BASE = 0xDD00;
 
 //
 // C64Machine - The unified C64 "motherboard"
@@ -81,6 +80,28 @@ const C64_CIA2_BASE = 0xDD00;
 // - VIC-II video (simplified)
 // - CIA1/CIA2 I/O (simplified)
 //
+// Shared monomorphic shape for CIA1 and CIA2 so V8 keeps timer ticking fast.
+function createCIAState(timerALatch, isCIA2) {
+    return {
+        timerALatch,
+        timerACounter: timerALatch,
+        timerARunning: false,
+        timerAIrqEnabled: false,
+        timerANmiEnabled: false,
+        timerBLatch: 0xFFFF,
+        timerBCounter: 0xFFFF,
+        timerBRunning: false,
+        timerBIrqEnabled: false,
+        timerBNmiEnabled: false,
+        cra: 0,
+        crb: 0,
+        icrData: 0,
+        icrMask: 0,
+        nmiLine: true,
+        isCIA2
+    };
+}
+
 export class C64Machine {
     constructor(options = {}) {
         // Physical RAM is distinct from the chips selected by the CPU's I/O
@@ -92,63 +113,26 @@ export class C64Machine {
         // CPU - pass 'this' as the Bus interface
         this.cpu = new MOS6510(this);
 
-        // SID chip
-        this.sid = new SID();
+        // SID chip - pass final model/clock/sampleRate directly to avoid rebuilding tables
         this.clockFrequency = options.clockFrequency || CLOCK_PAL;
         this.sampleRate = options.sampleRate || 44100;
+        this.sid = new SID({
+            chipModel: options.chipModel || ChipModel.MOS6581,
+            clockFrequency: this.clockFrequency,
+            sampleRate: this.sampleRate
+        });
 
-        // Initialize SID with default settings
-        this.sid.setChipModel(options.chipModel || ChipModel.MOS6581);
-        this.sid.setSamplingParameters(
-            this.clockFrequency,
-            SamplingMethod.DECIMATE,
-            this.sampleRate
-        );
+        // Headless machines (such as SIDPlayer) still keep exact raster IRQs
+        // and Bad Line timing, but skip pixel rendering into the frame buffer.
+        this.headless = !!options.headless;
 
         // Keyboard matrix: 8 rows (CIA1 port A) x 8 columns (CIA1 port B).
         // Bits are active LOW, so 0xFF means "no key held in this row".
         this.keyboardMatrix = new Uint8Array(8).fill(0xFF);
 
-        // CIA1 Timer state (controls system IRQ at ~60Hz)
-        this.cia1 = {
-            // Timer A
-            timerALatch: 0x4025,    // Timer A latch value (default ~60Hz at PAL clock)
-            timerACounter: 0x4025, // Current timer countdown
-            timerARunning: false,  // Timer A started (CRA bit 0)
-            timerAIrqEnabled: false, // Timer A interrupt enabled (ICR bit 0)
-            // Timer B
-            timerBLatch: 0xFFFF,   // Timer B latch value
-            timerBCounter: 0xFFFF, // Timer B current countdown
-            timerBRunning: false,  // Timer B started (CRB bit 0)
-            timerBIrqEnabled: false, // Timer B interrupt enabled (ICR bit 1)
-            // Control registers (store full value for one-shot bit etc.)
-            cra: 0,                // Control Register A
-            crb: 0,                // Control Register B
-            // Interrupt state
-            icrData: 0,            // Interrupt flags (read clears)
-            icrMask: 0             // Interrupt enable mask
-        };
-
-        // CIA2 Timer state (controls NMI for sample playback like Great Giana Sisters)
-        this.cia2 = {
-            // Timer A
-            timerALatch: 0xFFFF,   // Timer A latch value (default max)
-            timerACounter: 0xFFFF, // Current timer countdown
-            timerARunning: false,  // Timer A started (CRA bit 0)
-            timerANmiEnabled: false, // Timer A NMI enabled (ICR bit 0)
-            // Timer B
-            timerBLatch: 0xFFFF,   // Timer B latch value
-            timerBCounter: 0xFFFF, // Timer B current countdown
-            timerBRunning: false,  // Timer B started (CRB bit 0)
-            timerBNmiEnabled: false, // Timer B NMI enabled (ICR bit 1)
-            // Control registers (store full value for one-shot bit etc.)
-            cra: 0,                // Control Register A
-            crb: 0,                // Control Register B
-            // Interrupt state
-            icrData: 0,            // Interrupt flags (read clears)
-            icrMask: 0,            // Interrupt enable mask
-            nmiLine: true          // NMI line state (active low, true = high/inactive)
-        };
+        // CIA1 (IRQ) and CIA2 (NMI) timer state, sharing one object shape
+        this.cia1 = createCIAState(0x4025, false);
+        this.cia2 = createCIAState(0xFFFF, true);
 
         // VIC-II state (for raster interrupts and scanline rendering)
         this.vic = {
@@ -156,6 +140,9 @@ export class C64Machine {
             irqEnable: 0,          // Interrupt enable mask ($D01A)
             irqStatus: 0,          // Interrupt status flags ($D019)
             rasterCycle: 0,        // Global cycle counter for raster position
+            lastRasterLine: -1,
+            drawnLine: -1,
+            badLineStunned: false,
             // Frame buffer for scanline rendering - rendered during CPU execution
             // Each pixel is a packed RGB value (0xRRGGBB)
             frameBuffer: new Uint32Array(FRAME_BUFFER_WIDTH * FRAME_BUFFER_HEIGHT),
@@ -178,9 +165,17 @@ export class C64Machine {
         this.audioEnabled = options.audioEnabled !== false;
         this.cycleAccumulator = 0;
         this.audioSamplesGenerated = 0;
+        this._audioBuffer = null;
+        this._audioBufferIndex = 0;
+        this._lastSidClockCycles = 0;
+        this._frameCyclesExecuted = 0;
 
         // Frame timing
-        this.cyclesPerFrame = options.cyclesPerFrame || this.rasterTiming.cyclesPerFrame;
+        const timing = this.rasterTiming;
+        this._cyclesPerLine = timing.cyclesPerLine;
+        this._linesPerFrame = timing.linesPerFrame;
+        this._cyclesPerFullFrame = timing.cyclesPerFrame;
+        this.cyclesPerFrame = options.cyclesPerFrame || timing.cyclesPerFrame;
         this.frameCycleStart = 0;
 
         // Memory banking flags (cache)
@@ -205,11 +200,64 @@ export class C64Machine {
         // CRT Cartridge support (modern approach)
         this.cartridge = null; // Cartridge instance from cartridge.js
 
+        // Virtual disk drive on the serial bus (see attachDrive)
+        this.drive = null;
+
         this.reset();
     }
 
     get rasterTiming() {
         return this.clockFrequency === CLOCK_NTSC ? RASTER_TIMING_NTSC : RASTER_TIMING_PAL;
+    }
+
+    get videoStandard() {
+        return this.clockFrequency === CLOCK_NTSC ? 'ntsc' : 'pal';
+    }
+
+    // Frames per second of emulated time: 50.12 on PAL, 59.83 on NTSC
+    get frameRate() {
+        return this.clockFrequency / this.cyclesPerFrame;
+    }
+
+    //
+    // Switch between a PAL and an NTSC C64: CPU clock, raster timing and the
+    // SID's sampling all follow. Reset afterwards: the KERNAL measures the
+    // raster at boot to choose its own timing (PAL/NTSC flag at $02A6).
+    // @param {string} standard - 'pal' or 'ntsc'
+    //
+    setVideoStandard(standard) {
+        const name = String(standard).toLowerCase();
+        if (name !== 'pal' && name !== 'ntsc') throw new RangeError(`Unknown video standard: ${standard}`);
+        this.clockFrequency = name === 'ntsc' ? CLOCK_NTSC : CLOCK_PAL;
+        const timing = this.rasterTiming;
+        this._cyclesPerLine = timing.cyclesPerLine;
+        this._linesPerFrame = timing.linesPerFrame;
+        this._cyclesPerFullFrame = timing.cyclesPerFrame;
+        this.cyclesPerFrame = timing.cyclesPerFrame;
+        this.vic.rasterCycle %= this.cyclesPerFrame;
+        this.frameOvershoot = 0;
+        this.sid.setSamplingParameters(this.clockFrequency, SamplingMethod.DECIMATE, this.sampleRate);
+    }
+
+    //
+    // Connect a virtual disk drive (virtual-drive.js) to the serial bus. The
+    // drive answers the KERNAL's serial routines through the CPU's trap hook.
+    // A reset of the machine resets the drive too, as the C64's reset line
+    // does a real 1541, but leaves its disk in place.
+    //
+    attachDrive(drive) {
+        this.drive = drive;
+        this.cpu.trap = drive.trap;
+    }
+
+    detachDrive() {
+        this.drive = null;
+        this.cpu.trap = null;
+    }
+
+    // True when the CPU fetches addr from the KERNAL ROM, not RAM or a cartridge
+    isKernalMapped(addr) {
+        return this.readMap[(addr >> 8) & 0xFF] === 2;
     }
 
     //
@@ -228,23 +276,28 @@ export class C64Machine {
         this.cia1.timerACounter = 0x4025;
         this.cia1.timerARunning = false;
         this.cia1.timerAIrqEnabled = false;
+        this.cia1.timerANmiEnabled = false;
         this.cia1.timerBLatch = 0xFFFF;
         this.cia1.timerBCounter = 0xFFFF;
         this.cia1.timerBRunning = false;
         this.cia1.timerBIrqEnabled = false;
+        this.cia1.timerBNmiEnabled = false;
         this.cia1.cra = 0;
         this.cia1.crb = 0;
         this.cia1.icrData = 0;
         this.cia1.icrMask = 0;
+        this.cia1.nmiLine = true;
 
         // Reset CIA2 timer state
         this.cia2.timerALatch = 0xFFFF;
         this.cia2.timerACounter = 0xFFFF;
         this.cia2.timerARunning = false;
+        this.cia2.timerAIrqEnabled = false;
         this.cia2.timerANmiEnabled = false;
         this.cia2.timerBLatch = 0xFFFF;
         this.cia2.timerBCounter = 0xFFFF;
         this.cia2.timerBRunning = false;
+        this.cia2.timerBIrqEnabled = false;
         this.cia2.timerBNmiEnabled = false;
         this.cia2.cra = 0;
         this.cia2.crb = 0;
@@ -257,9 +310,14 @@ export class C64Machine {
         this.vic.irqEnable = 0;
         this.vic.irqStatus = 0;
         this.vic.lastRasterLine = -1;
+        this.vic.drawnLine = -1;
         this.vic.rasterCycle = 0;
         this.vic.badLineStunned = false;
         this.vic.frameBuffer.fill(0);
+        this.vic.renderer.resetVideoMatrix();
+        // Cycles the last frame ran past its budget; the next frame runs that
+        // many fewer, so frames keep ending at raster line 0.
+        this.frameOvershoot = 0;
 
         // Initialize important C64 memory locations
         // Set up some basic system vectors and initial values
@@ -313,6 +371,8 @@ export class C64Machine {
 
         // Reset CPU (reads reset vector from ROM or cartridge)
         this.cpu.reset();
+
+        if (this.drive) this.drive.reset();
     }
 
     //
@@ -510,7 +570,14 @@ export class C64Machine {
     readIO(addr, sideEffects = true) {
         if (addr < 0xD000 || addr > 0xDFFF) throw new RangeError('I/O address out of range');
         if (addr < 0xD400) return this.readVIC(addr, sideEffects);
-        if (addr < 0xD800) return sideEffects ? this.sid.read(addr & 0x1F) : this.sid.peek(addr & 0x1F);
+        if (addr < 0xD800) {
+            const reg = addr & 0x1F;
+            if (!sideEffects) return this.sid.peek(reg);
+            // Catch up SID oscillators/Voice 3 before OSC3 ($D41B) or ENV3 ($D41C)
+            // reads so SID-based RNGs work even when muted or polled in a tight loop.
+            if (reg === 0x1B || reg === 0x1C) this.syncSidToCpu();
+            return this.sid.read(reg);
+        }
         if (addr < 0xDC00) return this.io[addr & 0xFFF] & 0x0F;
         if (addr < 0xDD00) return this.readCIA1(addr, sideEffects);
         if (addr < 0xDE00) return this.readCIA2(addr, sideEffects);
@@ -520,6 +587,26 @@ export class C64Machine {
             if (value !== null) return value;
         }
         return this.io[addr & 0xFFF];
+    }
+
+    // Bring SID state up to cpu.cycles before reading live Voice 3 registers.
+    syncSidToCpu() {
+        if (this._audioBuffer && this.audioEnabled) {
+            const startCycle = this.frameCycleStart + this._lastSidClockCycles;
+            const delta = this.cpu.cycles - startCycle;
+            if (delta > 0) {
+                const samples = this.sid.clock(delta, this._audioBuffer, startCycle, this._audioBufferIndex);
+                this._audioBufferIndex += samples;
+                this._lastSidClockCycles += delta;
+            }
+            return;
+        }
+        const delta = this.cpu.cycles - this.sid.currentCycle;
+        if (delta > 0) {
+            this.sid.clockSilent(delta, this.sid.currentCycle);
+        } else if (this.sid.writeQueueIndex < this.sid.writeQueue.length) {
+            this.sid.applyPendingWrites();
+        }
     }
 
     //
@@ -606,8 +693,8 @@ export class C64Machine {
             return;
         }
 
-        // I/O expansion area ($DE00-$DFFF) - check for cartridge first
-        if (this.cartridge && this.cartridge.enabled) {
+        // I/O expansion area ($DE00-$DFFF) - cartridges may listen even while disabled
+        if (this.cartridge) {
             this.cartridge.write(addr, val);
             this.updateCartridgeMapping();
         }
@@ -708,7 +795,7 @@ export class C64Machine {
             case 0x07: // Timer B High byte
                 return (this.cia1.timerBCounter >> 8) & 0xFF;
 
-            case 0x0D: // Interrupt Control Register (ICR)
+            case 0x0D: { // Interrupt Control Register (ICR)
                 // Reading ICR returns the interrupt flags and clears them
                 // Bit 7: Set if any enabled interrupt occurred
                 // Bit 0: Timer A underflow
@@ -719,6 +806,7 @@ export class C64Machine {
                     this.updateIRQLine();
                 }
                 return icrValue;
+            }
 
             case 0x0E: // Control Register A
                 return this.cia1.cra;
@@ -834,7 +922,7 @@ export class C64Machine {
             case 0x07: // Timer B High byte
                 return (this.cia2.timerBCounter >> 8) & 0xFF;
 
-            case 0x0D: // Interrupt Control Register (ICR)
+            case 0x0D: { // Interrupt Control Register (ICR)
                 // Reading ICR returns the interrupt flags and clears them
                 // Bit 7: Set if any enabled interrupt occurred
                 // Bit 0: Timer A underflow
@@ -845,6 +933,7 @@ export class C64Machine {
                     this.updateNMI();
                 }
                 return icrValue;
+            }
 
             case 0x0E: // Control Register A
                 return this.cia2.cra;
@@ -905,6 +994,8 @@ export class C64Machine {
                 }
                 this.cia2.timerANmiEnabled = (this.cia2.icrMask & 0x01) !== 0;
                 this.cia2.timerBNmiEnabled = (this.cia2.icrMask & 0x02) !== 0;
+                this.cia2.timerAIrqEnabled = this.cia2.timerANmiEnabled;
+                this.cia2.timerBIrqEnabled = this.cia2.timerBNmiEnabled;
                 // Update NMI line state immediately
                 this.updateNMI();
                 break;
@@ -940,13 +1031,15 @@ export class C64Machine {
     }
 
     //
-    // Update NMI line state and trigger NMI on falling edge
-    // NMI is edge-triggered (high-to-low transition)
+    // Update NMI line state and trigger NMI on falling edge.
+    // NMI is edge-triggered (high-to-low transition), and bit 7 of CIA2 ICR
+    // keeps the line low until $DD0D is read even if the mask is cleared.
     //
     updateNMI() {
-        // NMI is active when interrupt occurred AND NMI is enabled for that source
-        const nmiActive = (this.cia2.icrData & this.cia2.icrMask & 0x03) !== 0;
-        if (nmiActive) this.cia2.icrData |= 0x80;
+        if ((this.cia2.icrData & this.cia2.icrMask & 0x03) !== 0) {
+            this.cia2.icrData |= 0x80;
+        }
+        const nmiActive = (this.cia2.icrData & 0x80) !== 0;
 
         if (nmiActive && this.cia2.nmiLine) {
             // High to low transition - trigger NMI
@@ -975,7 +1068,69 @@ export class C64Machine {
     }
 
     //
-    // Tick a CIA timer and handle underflow
+    // Monomorphic hot-path CIA timer ticks (no dynamic bracket property lookups).
+    //
+    tickTimerA(cia, cycles, triggerInterrupt = null) {
+        let counter = cia.timerACounter - cycles;
+        if (counter >= 0) {
+            cia.timerACounter = counter;
+            return 0;
+        }
+        // A timer counts through zero. Account for every reload when a
+        // whole instruction or Bad Line stall crosses several periods.
+        const period = cia.timerALatch + 1;
+        let underflows = Math.ceil(-counter / period);
+        counter += underflows * period;
+        cia.icrData |= 0x01;
+
+        // One-shot mode: stop timer after underflow (CR bit 3)
+        if (cia.cra & 0x08) {
+            underflows = 1;
+            counter = cia.timerALatch;
+            cia.timerARunning = false;
+            cia.cra &= ~0x01;
+        }
+        cia.timerACounter = counter;
+
+        if (cia.timerAIrqEnabled) {
+            cia.icrData |= 0x80;
+            if (triggerInterrupt) triggerInterrupt();
+            else if (cia.isCIA2) this.updateNMI();
+            else this.updateIRQLine();
+        }
+        return underflows;
+    }
+
+    tickTimerB(cia, cycles, triggerInterrupt = null) {
+        let counter = cia.timerBCounter - cycles;
+        if (counter >= 0) {
+            cia.timerBCounter = counter;
+            return 0;
+        }
+        const period = cia.timerBLatch + 1;
+        let underflows = Math.ceil(-counter / period);
+        counter += underflows * period;
+        cia.icrData |= 0x02;
+
+        if (cia.crb & 0x08) {
+            underflows = 1;
+            counter = cia.timerBLatch;
+            cia.timerBRunning = false;
+            cia.crb &= ~0x01;
+        }
+        cia.timerBCounter = counter;
+
+        if (cia.timerBIrqEnabled) {
+            cia.icrData |= 0x80;
+            if (triggerInterrupt) triggerInterrupt();
+            else if (cia.isCIA2) this.updateNMI();
+            else this.updateIRQLine();
+        }
+        return underflows;
+    }
+
+    //
+    // Tick a CIA timer and handle underflow (retained for callers and tests)
     // @param {Object} cia - CIA state object (this.cia1 or this.cia2)
     // @param {string} timer - 'A' or 'B'
     // @param {number} cycles - Number of cycles to tick
@@ -983,45 +1138,9 @@ export class C64Machine {
     // @returns {number} Underflow count (Timer B may count these rather than phi2)
     //
     tickCIATimer(cia, timer, cycles, triggerInterrupt) {
-        const isTimerA = timer === 'A';
-        const counterKey = isTimerA ? 'timerACounter' : 'timerBCounter';
-        const latchKey = isTimerA ? 'timerALatch' : 'timerBLatch';
-        const runningKey = isTimerA ? 'timerARunning' : 'timerBRunning';
-        const crKey = isTimerA ? 'cra' : 'crb';
-        const irqFlag = isTimerA ? 0x01 : 0x02;
-        const irqEnabledKey = isTimerA ?
-            (cia === this.cia1 ? 'timerAIrqEnabled' : 'timerANmiEnabled') :
-            (cia === this.cia1 ? 'timerBIrqEnabled' : 'timerBNmiEnabled');
-
-        cia[counterKey] -= cycles;
-
-        if (cia[counterKey] < 0) {
-            // A timer counts through zero. Account for every reload when a
-            // whole instruction or Bad Line stall crosses several periods.
-            const period = cia[latchKey] + 1;
-            let underflows = Math.ceil(-cia[counterKey] / period);
-            cia[counterKey] += underflows * period;
-
-            // Set timer interrupt flag
-            cia.icrData |= irqFlag;
-
-            // One-shot mode: stop timer after underflow (CR bit 3)
-            if (cia[crKey] & 0x08) {
-                underflows = 1;
-                cia[counterKey] = cia[latchKey];
-                cia[runningKey] = false;
-                cia[crKey] &= ~0x01; // Clear start bit
-            }
-
-            // Trigger interrupt if enabled
-            if (cia[irqEnabledKey]) {
-                cia.icrData |= 0x80; // Set "interrupt occurred" flag
-                triggerInterrupt();
-            }
-
-            return underflows;
-        }
-        return 0;
+        return timer === 'A'
+            ? this.tickTimerA(cia, cycles, triggerInterrupt)
+            : this.tickTimerB(cia, cycles, triggerInterrupt);
     }
 
     //
@@ -1030,7 +1149,7 @@ export class C64Machine {
     // @param {Function} triggerInterrupt - Function to call when interrupt fires
     //
     tickCIATimerBFromA(cia, triggerInterrupt, underflows = 1) {
-        return this.tickCIATimer(cia, 'B', underflows, triggerInterrupt);
+        return this.tickTimerB(cia, underflows, triggerInterrupt);
     }
 
     //
@@ -1079,6 +1198,17 @@ export class C64Machine {
     pressStop() {
         this.setKey(7, 7, true);
         setTimeout(() => this.setKey(7, 7, false), 150);
+    }
+
+    //
+    // Press RESTORE. It is not in the keyboard matrix: it pulls the NMI line
+    // through a 556 timer, wire-ORed with CIA2's interrupt output. NMI is
+    // edge-triggered, so while CIA2 holds the line low RESTORE does nothing.
+    // With RUN/STOP held in the matrix, the KERNAL's NMI handler warm-starts
+    // BASIC.
+    //
+    pressRestore() {
+        if (this.cia2.nmiLine) this.cpu.triggerNMI();
     }
 
     //
@@ -1137,21 +1267,133 @@ export class C64Machine {
     }
 
     //
-    // Execute a single CPU instruction and update VIC-II timing
-    // Returns the number of cycles executed
-    // This is useful for debugging/testing where you want to step
-    // through code while keeping the raster position accurate
+    // Draw a raster line and advance the VIC's text row counters past it.
+    // Every line is drawn exactly once, in order. Headless machines skip pixel
+    // output while keeping Bad Line / DEN latching intact.
+    //
+    drawRasterLine(line, lastLineOfFrame) {
+        const vic = this.vic;
+        if (!this.headless) {
+            const badLine = vic.badLineStunned || vic.renderer.checkBadLine(this, line);
+            vic.renderer.renderScanline(vic.frameBuffer, this, line, badLine);
+            if (line === lastLineOfFrame) {
+                vic.renderer.fillBelowLastLine(vic.frameBuffer, this, lastLineOfFrame);
+            }
+        } else {
+            if (line === 0) vic.renderer.badLinesEnabled = false;
+            else if (line === 0x30 && (this.io[0x011] & 0x10)) vic.renderer.badLinesEnabled = true;
+        }
+        vic.drawnLine = line;
+    }
+
+    //
+    // Advance CIAs, VIC-II raster line, raster IRQs, scanline rendering and
+    // (when buffered audio is active) interleaved SID audio by `cycles`.
+    //
+    advanceHardware(cycles, clockAudio = true) {
+        const cia1 = this.cia1;
+        const cia2 = this.cia2;
+        const vic = this.vic;
+        const cyclesPerRasterLine = this._cyclesPerLine;
+        const cyclesPerFullFrame = this._cyclesPerFullFrame;
+        const lastLineOfFrame = this._linesPerFrame - 1;
+
+        this._frameCyclesExecuted += cycles;
+
+        if (cycles > 0) {
+            // Tick CIA1 Timer A
+            if (cia1.timerARunning && !(cia1.cra & 0x20)) {
+                const underflows = this.tickTimerA(cia1, cycles);
+                if (underflows && cia1.timerBRunning && ((cia1.crb & 0x60) >= 0x40)) {
+                    this.tickTimerB(cia1, underflows);
+                }
+            }
+
+            // Tick CIA1 Timer B (when counting system clock - CRB bits 5-6 = 00)
+            if (cia1.timerBRunning && ((cia1.crb & 0x60) === 0x00)) {
+                this.tickTimerB(cia1, cycles);
+            }
+
+            // Tick CIA2 Timer A (NMI timer for sample playback)
+            if (cia2.timerARunning && !(cia2.cra & 0x20)) {
+                const underflows = this.tickTimerA(cia2, cycles);
+                if (underflows && cia2.timerBRunning && ((cia2.crb & 0x60) >= 0x40)) {
+                    this.tickTimerB(cia2, underflows);
+                }
+            }
+
+            // Tick CIA2 Timer B (when counting system clock - CRB bits 5-6 = 00)
+            if (cia2.timerBRunning && ((cia2.crb & 0x60) === 0x00)) {
+                this.tickTimerB(cia2, cycles);
+            }
+
+            vic.rasterCycle += cycles;
+            if (vic.rasterCycle >= cyclesPerFullFrame) {
+                vic.rasterCycle -= cyclesPerFullFrame;
+            }
+        }
+
+        const currentRasterLine = (vic.rasterCycle / cyclesPerRasterLine) | 0;
+
+        // Detect raster line change and check for match
+        if (currentRasterLine !== vic.lastRasterLine) {
+            // A step that went past a line's draw cycle without stopping inside
+            // the line leaves it to be drawn now.
+            if (vic.lastRasterLine >= 0 && vic.drawnLine !== vic.lastRasterLine) {
+                this.drawRasterLine(vic.lastRasterLine, lastLineOfFrame);
+            }
+
+            // Reset Bad Line stun flag for new line
+            vic.badLineStunned = false;
+
+            // Trigger raster IRQ for the NEW line
+            if (currentRasterLine === vic.rasterCompare) {
+                vic.irqStatus |= 0x01;
+                if (vic.irqEnable & 0x01) {
+                    vic.irqStatus |= 0x80;
+                }
+                this.updateIRQLine();
+            }
+
+            vic.lastRasterLine = currentRasterLine;
+
+            // Interleave SID clocking (every scanline) without subarray allocations
+            if (clockAudio && this._audioBuffer && this.audioEnabled) {
+                const currentCycles = this._frameCyclesExecuted;
+                const cyclesSinceLast = currentCycles - this._lastSidClockCycles;
+                if (cyclesSinceLast > 0) {
+                    const samples = this.sid.clock(
+                        cyclesSinceLast,
+                        this._audioBuffer,
+                        this.frameCycleStart + this._lastSidClockCycles,
+                        this._audioBufferIndex
+                    );
+                    this._audioBufferIndex += samples;
+                    this._lastSidClockCycles = currentCycles;
+                }
+            }
+        }
+
+        if (vic.drawnLine !== currentRasterLine
+            && vic.rasterCycle - currentRasterLine * cyclesPerRasterLine >= LINE_DRAW_CYCLE) {
+            this.drawRasterLine(currentRasterLine, lastLineOfFrame);
+        }
+    }
+
+    //
+    // Execute a single CPU instruction and keep CIA timers, VIC-II raster
+    // timing, raster IRQs and scanline state in sync.
+    // Returns the number of cycles executed.
     //
     step() {
+        // Keep _cyclesPerLine/_cyclesPerFullFrame synced if clockFrequency was poked directly
+        const timing = this.rasterTiming;
+        this._cyclesPerLine = timing.cyclesPerLine;
+        this._linesPerFrame = timing.linesPerFrame;
+        this._cyclesPerFullFrame = timing.cyclesPerFrame;
+
         const stepCycles = this.cpu.step();
-        
-        // Update VIC-II raster position
-        this.vic.rasterCycle += stepCycles;
-        const cyclesPerFullFrame = this.rasterTiming.cyclesPerFrame;
-        if (this.vic.rasterCycle >= cyclesPerFullFrame) {
-            this.vic.rasterCycle -= cyclesPerFullFrame;
-        }
-        
+        this.advanceHardware(stepCycles, false);
         return stepCycles;
     }
 
@@ -1163,145 +1405,81 @@ export class C64Machine {
         const startCycles = this.cpu.cycles;
         this.frameCycleStart = startCycles;
 
-        // Begin new audio frame
-        if (this.audioEnabled) {
+        // Keep cached raster constants in sync if clockFrequency was mutated directly
+        const timing = this.rasterTiming;
+        const cyclesPerRasterLine = timing.cyclesPerLine;
+        this._cyclesPerLine = cyclesPerRasterLine;
+        this._linesPerFrame = timing.linesPerFrame;
+        this._cyclesPerFullFrame = timing.cyclesPerFrame;
+
+        const wantAudio = audioBuffer !== null && this.audioEnabled;
+        if (wantAudio) {
             this.sid.beginFrame();
-        } else {
-            // Nothing will clock the SID this frame, so retire any queued
-            // register writes now. Otherwise the queue grows without bound.
-            this.sid.applyPendingWrites();
+        } else if (this.sid.writeQueueIndex < this.sid.writeQueue.length) {
+            // Retire any queued writes from before this frame so the queue stays bounded.
+            this.sid.beginFrame();
         }
 
-        // Audio interleaving state
-        let audioBufferIndex = 0;
-        let lastSidClockCycles = 0;
+        this._audioBuffer = wantAudio ? audioBuffer : null;
+        this._audioBufferIndex = 0;
+        this._lastSidClockCycles = 0;
+        this._frameCyclesExecuted = 0;
 
-        // Cache state for faster access
-        const cia1 = this.cia1;
-        const cia2 = this.cia2;
         const vic = this.vic;
         const cpu = this.cpu;
-        const { cyclesPerLine: cyclesPerRasterLine, cyclesPerFrame: cyclesPerFullFrame } = this.rasterTiming;
-        const updateIRQ = () => this.updateIRQLine();
-        const updateNMI = () => this.updateNMI();
-
-        let cyclesExecuted = 0;
-        // CPU execution and VIC bus steals consume the same chip time.
-        // Whole instructions and flat 40-cycle steals remain the timing unit.
-        const advanceHardware = (cycles) => {
-            cyclesExecuted += cycles;
-
-            // Tick CIA1 Timer A
-            if (cia1.timerARunning && !(cia1.cra & 0x20)) {
-                const underflows = this.tickCIATimer(cia1, 'A', cycles, updateIRQ);
-                // Check if Timer B is counting Timer A underflows (CRB bits 5-6 = 10 or 11)
-                if (underflows && cia1.timerBRunning && ((cia1.crb & 0x60) >= 0x40)) {
-                    this.tickCIATimerBFromA(cia1, updateIRQ, underflows);
-                }
-            }
-
-            // Tick CIA1 Timer B (when counting system clock - CRB bits 5-6 = 00)
-            if (cia1.timerBRunning && ((cia1.crb & 0x60) === 0x00)) {
-                this.tickCIATimer(cia1, 'B', cycles, updateIRQ);
-            }
-
-            // Tick CIA2 Timer A (NMI timer for sample playback)
-            if (cia2.timerARunning && !(cia2.cra & 0x20)) {
-                const underflows = this.tickCIATimer(cia2, 'A', cycles, updateNMI);
-                // Check if Timer B is counting Timer A underflows (CRB bits 5-6 = 10 or 11)
-                if (underflows && cia2.timerBRunning && ((cia2.crb & 0x60) >= 0x40)) {
-                    this.tickCIATimerBFromA(cia2, updateNMI, underflows);
-                }
-            }
-
-            // Tick CIA2 Timer B (when counting system clock - CRB bits 5-6 = 00)
-            if (cia2.timerBRunning && ((cia2.crb & 0x60) === 0x00)) {
-                this.tickCIATimer(cia2, 'B', cycles, updateNMI);
-            }
-
-            vic.rasterCycle += cycles;
-
-            if (vic.rasterCycle >= cyclesPerFullFrame) {
-                vic.rasterCycle -= cyclesPerFullFrame;
-            }
-            const currentRasterLine = ((vic.rasterCycle / cyclesPerRasterLine) | 0);
-
-            // Detect raster line change and check for match
-            if (currentRasterLine !== vic.lastRasterLine) {
-                // Render the PREVIOUS scanline now that we've completed it
-                // This gives raster IRQ handlers ~63 cycles to update VIC registers
-                // before we capture the graphics state for that line.
-                // Critical for split-screen effects (e.g., River Raid status bar)
-                if (vic.lastRasterLine >= 0) {
-                    vic.renderer.renderScanline(vic.frameBuffer, this, vic.lastRasterLine);
-                }
-
-                // Reset Bad Line stun flag for new line
-                vic.badLineStunned = false;
-
-                // Trigger raster IRQ for the NEW line
-                if (currentRasterLine === vic.rasterCompare) {
-                    // Set raster IRQ flag (bit 0) in VIC status
-                    vic.irqStatus |= 0x01;
-
-                    // If raster IRQ is enabled, set "any IRQ" bit
-                    if (vic.irqEnable & 0x01) {
-                        vic.irqStatus |= 0x80;
-                    }
-                    // Update combined IRQ line state
-                    this.updateIRQLine();
-                }
-
-                vic.lastRasterLine = currentRasterLine;
-
-                // Interleave SID clocking (every scanline)
-                if (audioBuffer && this.audioEnabled) {
-                    const currentCycles = cyclesExecuted;
-                    const cyclesSinceLast = currentCycles - lastSidClockCycles;
-                    if (cyclesSinceLast > 0) {
-                        // Create a view into the buffer at the current position
-                        const targetBuf = audioBuffer.subarray(audioBufferIndex);
-                        const samples = this.sid.clock(cyclesSinceLast, targetBuf, this.frameCycleStart + lastSidClockCycles);
-                        audioBufferIndex += samples;
-                        lastSidClockCycles = currentCycles;
-                    }
-                }
-            }
-        };
 
         // Retain raster position and partial-line state across frame budgets.
-        // Resetting them here would discard instruction overshoot every frame.
-        advanceHardware(0);
-        while (cyclesExecuted < this.cyclesPerFrame) {
+        // The last instruction of a frame runs past its budget; taking those
+        // cycles off this budget keeps every frame ending at raster line 0,
+        // so the frame shown is one whole picture, never the top of one and
+        // the bottom of the last.
+        const budget = this.cyclesPerFrame - this.frameOvershoot;
+        this.advanceHardware(0, wantAudio);
+        while (this._frameCyclesExecuted < budget) {
             if (cpu.halted) break;
             const rasterLine = (vic.rasterCycle / cyclesPerRasterLine) | 0;
-            if (!vic.badLineStunned && vic.renderer.checkBadLine(this, rasterLine)) {
-                const stunCycles = 40;
-                vic.badLineStunned = true;
-                cpu.cycles += stunCycles;
-                advanceHardware(stunCycles);
-            } else {
-                advanceHardware(cpu.step());
+            if (rasterLine >= 0x30 && rasterLine <= 0xF7 && !vic.badLineStunned) {
+                if (rasterLine === 0x30 && (this.io[0x011] & 0x10)) {
+                    vic.renderer.badLinesEnabled = true;
+                }
+                const lineCycle = vic.rasterCycle - rasterLine * cyclesPerRasterLine;
+                if (lineCycle >= 14 && vic.renderer.checkBadLine(this, rasterLine)) {
+                    const stunCycles = 40;
+                    vic.badLineStunned = true;
+                    cpu.cycles += stunCycles;
+                    this.advanceHardware(stunCycles, wantAudio);
+                    continue;
+                }
             }
+            this.advanceHardware(cpu.step(), wantAudio);
         }
+        const cyclesExecuted = this._frameCyclesExecuted;
+        this.frameOvershoot = Math.max(0, cyclesExecuted - budget);
 
-        // Render the final scanline of the frame (since we render the previous line on transition)
-        if (vic.lastRasterLine >= 0) {
-            vic.renderer.renderScanline(vic.frameBuffer, this, vic.lastRasterLine);
-        }
-
-        // Generate remaining audio samples
-        if (audioBuffer && this.audioEnabled) {
-            const currentCycles = cyclesExecuted;
-            const cyclesSinceLast = currentCycles - lastSidClockCycles;
+        // Generate remaining audio samples (or silently advance Voice 3 when muted)
+        if (wantAudio) {
+            const cyclesSinceLast = cyclesExecuted - this._lastSidClockCycles;
             if (cyclesSinceLast > 0) {
-                const targetBuf = audioBuffer.subarray(audioBufferIndex);
-                audioBufferIndex += this.sid.clock(cyclesSinceLast, targetBuf, this.frameCycleStart + lastSidClockCycles);
+                this._audioBufferIndex += this.sid.clock(
+                    cyclesSinceLast,
+                    audioBuffer,
+                    this.frameCycleStart + this._lastSidClockCycles,
+                    this._audioBufferIndex
+                );
+            }
+        } else {
+            const delta = this.cpu.cycles - this.sid.currentCycle;
+            if (delta > 0) {
+                this.sid.clockSilent(delta, this.sid.currentCycle);
+            } else {
+                this.sid.applyPendingWrites();
             }
         }
+
+        this._audioBuffer = null;
 
         // Number of audio samples written into audioBuffer by this frame.
-        this.audioSamplesGenerated = audioBufferIndex;
+        this.audioSamplesGenerated = this._audioBufferIndex;
 
         return cyclesExecuted;
     }
@@ -1327,8 +1505,13 @@ export class C64Machine {
     // @param {number} address - The starting address in RAM
     //
     loadCode(data, address) {
+        if (address >= 0 && address + data.length <= this.ram.length) {
+            this.ram.set(data, address);
+            return;
+        }
         for (let i = 0; i < data.length; i++) {
-            this.ram[address + i] = data[i];
+            const dst = address + i;
+            if (dst >= 0 && dst < this.ram.length) this.ram[dst] = data[i];
         }
     }
 
@@ -1339,8 +1522,12 @@ export class C64Machine {
     // @returns {number} The load address
     //
     loadPrg(data) {
+        if (!data || data.length < 2) {
+            throw new RangeError('PRG data must contain a 2-byte load address');
+        }
         const loadAddress = data[0] | (data[1] << 8);
-        this.loadCode(data.slice(2), loadAddress);
+        const payload = data instanceof Uint8Array ? data.subarray(2) : data.slice(2);
+        this.loadCode(payload, loadAddress);
         return loadAddress;
     }
 

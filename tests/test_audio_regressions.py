@@ -862,6 +862,20 @@ def test_audio_startup_failure_cleans_nodes_and_supports_fallback(
     assert result["sameMachine"]
 
 
+def test_rsid_zero_init_defaults_to_load_address_and_player_is_headless(audio_context):
+    result = eval_json(
+        audio_context,
+        """(() => {
+            const bytes = makeSid({isRSID: true, address: 0x1000, init: 0, play: 0});
+            const tune = parseSidFile(bytes);
+            const player = new SIDPlayer();
+            player.loadData(bytes);
+            return {initAddress: tune.initAddress, headless: player.machine.headless};
+        })()""",
+    )
+    assert result == {"initAddress": 0x1000, "headless": True}
+
+
 def test_worklet_ignores_old_callbacks_after_stop(browser_audio_context):
     result = run_async(
         browser_audio_context,

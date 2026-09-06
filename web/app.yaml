@@ -1,6 +1,9 @@
 runtime: python313
 entrypoint: gunicorn -b :$PORT main:app
 
+automatic_scaling:
+  max_instances: 4
+
 # Secrets live in web/secrets.yaml, which is git-ignored so they are never
 # committed. Copy secrets.example.yaml to secrets.yaml and fill it in; the
 # deploy will refuse to run without it. See README.md.
@@ -12,16 +15,29 @@ handlers:
 - url: /static/icons
   static_dir: static/icons
   expiration: "30d"
+  http_headers:
+    X-Content-Type-Options: nosniff
+    Referrer-Policy: strict-origin-when-cross-origin
   secure: always
+  redirect_http_response_code: 301
 - url: /static/sid
   static_dir: static/sid
   expiration: "30d"
+  http_headers:
+    X-Content-Type-Options: nosniff
+    Referrer-Policy: strict-origin-when-cross-origin
   secure: always
+  redirect_http_response_code: 301
 # Code and markup change on every deploy, so keep the window short.
 - url: /static
   static_dir: static
   expiration: "1h"
+  http_headers:
+    X-Content-Type-Options: nosniff
+    Referrer-Policy: strict-origin-when-cross-origin
   secure: always
+  redirect_http_response_code: 301
 - url: /.*
   script: auto
   secure: always
+  redirect_http_response_code: 301

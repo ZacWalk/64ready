@@ -1,6 +1,18 @@
 {
   "examples": [
     {
+      "id": "helloWorld",
+      "title": "Hello World",
+      "category": "Getting Started",
+      "file": "hello-world.bas",
+      "description": "Your first stored program: line numbers, colours, control codes and PRINT.",
+      "concepts": [
+        "PRINT",
+        "Control codes",
+        "Line numbers"
+      ]
+    },
+    {
       "id": "directModeCalc",
       "title": "Direct Mode Calculator",
       "category": "Getting Started",
@@ -10,18 +22,19 @@
       "concepts": [
         "PRINT",
         "Direct mode",
-        "Maths"
+        "Keyboard"
       ]
     },
     {
-      "id": "helloWorld",
-      "title": "Hello World",
+      "id": "variablesAndTypes",
+      "title": "Variables & Types",
       "category": "Getting Started",
-      "file": "hello-world.bas",
-      "description": "The traditional first program: one PRINT and the C64 says hello.",
+      "file": "variables-and-types.bas",
+      "description": "Floats, integers (%), strings ($), and the C64's two-letter variable-name rule.",
       "concepts": [
-        "PRINT",
-        "END"
+        "Variables",
+        "Strings",
+        "Types"
       ]
     },
     {
@@ -36,6 +49,30 @@
       ]
     },
     {
+      "id": "inputName",
+      "title": "Name Input",
+      "category": "Getting Started",
+      "file": "input-name.bas",
+      "description": "Asks for your name with INPUT, checks its length with IF...THEN and greets you.",
+      "concepts": [
+        "INPUT",
+        "IF...THEN",
+        "Strings"
+      ]
+    },
+    {
+      "id": "subroutinesGosub",
+      "title": "Subroutines with GOSUB",
+      "category": "Getting Started",
+      "file": "subroutines-gosub.bas",
+      "description": "Jumps to a reusable banner subroutine with GOSUB and comes back with RETURN.",
+      "concepts": [
+        "GOSUB",
+        "RETURN",
+        "END"
+      ]
+    },
+    {
       "id": "diceRoller",
       "title": "Dice Roller",
       "category": "Getting Started",
@@ -45,18 +82,6 @@
         "RND",
         "INT",
         "GET"
-      ]
-    },
-    {
-      "id": "inputName",
-      "title": "Name Input",
-      "category": "Getting Started",
-      "file": "input-name.bas",
-      "description": "Asks for your name with INPUT and greets you, again and again.",
-      "concepts": [
-        "INPUT",
-        "Strings",
-        "GOTO"
       ]
     },
     {
@@ -92,8 +117,7 @@
         "CHR$",
         "RND",
         "PETSCII"
-      ],
-      "demo": true
+      ]
     },
     {
       "id": "balloon",
@@ -105,8 +129,7 @@
         "Sprites",
         "READ/DATA",
         "VIC-II"
-      ],
-      "demo": true
+      ]
     },
     {
       "id": "bouncingBall",
@@ -118,8 +141,7 @@
         "POKE",
         "Screen memory",
         "Colour RAM"
-      ],
-      "demo": true
+      ]
     },
     {
       "id": "sixteenColours",
@@ -131,8 +153,7 @@
         "Colours",
         "READ/DATA",
         "Reverse text"
-      ],
-      "demo": true
+      ]
     },
     {
       "id": "starfield",
@@ -144,8 +165,7 @@
         "RND",
         "POKE",
         "Colour RAM"
-      ],
-      "demo": true
+      ]
     },
     {
       "id": "simpleBeep",

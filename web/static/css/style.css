@@ -1,5 +1,5 @@
 /*
- * Turbo8bit - Commodore 64 Learning Website
+ * 64Ready - Commodore 64 emulator and programming lab
  *
  * Colour system. The page is built around the emulated screen, in three
  * layers:
@@ -14,7 +14,8 @@
  *           (light blue on a panel is 3.2:1).
  *
  * Roles: yellow is the current or focused thing, light blue a selected
- * option, green runs, red stops or resets, cyan labels and links.
+ * option (--selected-bg), green runs, red stops or resets, cyan titles and
+ * links. Labels inside a panel stay grey, so the readings stand out.
  */
 
 :root {
@@ -74,8 +75,11 @@
     --step-bg: #2E3410;
     --stop-bg: #492015;
 
-    /* One scheme for the editor and the quick-start listings, so code in
-       the guides looks like the code it is copied into */
+    /* A selected option: a toggle that is on, the chosen preset, song or track */
+    --selected-bg: var(--tint-light-blue);
+    --selected-ink: var(--ui-page);
+
+    /* The editor's syntax colours */
     --source-paper: #0e1112;
     --source-ink: #f4f6f3;
     --syntax-keyword: #eed0ff;
@@ -98,7 +102,7 @@
 html {
     scroll-behavior: smooth;
     font-size: 16px;
-    scroll-padding-top: 5rem;
+    scroll-padding-top: 1rem;
 }
 
 body {
@@ -110,7 +114,7 @@ body {
     line-height: 1.6;
 }
 
-/* Header */
+/* Header: scrolls away with the page so the emulator and code editor get the full viewport */
 .site-header {    
     background-color: var(--brand-bg);
     border-bottom: 2px solid var(--brand-edge);
@@ -118,8 +122,7 @@ body {
     display: flex;
     align-items: center;
     gap: 1rem;
-    position: sticky;
-    top: 0;
+    position: relative;
     z-index: 100;
 }
 
@@ -189,6 +192,11 @@ body {
 .user-auth .user-name {
     color: var(--brand-text);
     font-size: 0.75rem;
+}
+
+.user-auth .auth-logout-form {
+    display: inline-flex;
+    margin: 0;
 }
 
 .user-auth .auth-btn {
@@ -372,6 +380,22 @@ body {
     margin: 0;
 }
 
+/* A label over a group of controls or readings inside a panel. Quiet, so
+   the panel's cyan title and the readings stay the loudest things there. */
+.control-group h3,
+.selector-label,
+.shelf h3,
+.machine-settings h3,
+.program-view h4,
+.filter-header,
+.register-header {
+    color: var(--ui-text-dim);
+    font-size: 0.75rem;
+    font-weight: normal;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
 /* Panel body - fills remaining space */
 .panel-body {
     flex: 1;
@@ -382,7 +406,7 @@ body {
 }
 
 /* Below the instruments: the page separates chapters, the frame groups one topic. */
-.info-section-below, .sample-gallery {
+.info-section-below {
     width: 100%;
     max-width: 76rem;
     margin: clamp(1.75rem, 4vw, 3.5rem) auto;
@@ -449,7 +473,7 @@ body {
     color: var(--ui-text);
 }
 
-.info-column h5, .game-card > h4 {
+.info-column h5 {
     margin-top: 1rem;
     font-size: 1rem;
     font-weight: 600;
@@ -499,56 +523,41 @@ body {
 }
 
 /* ======================================
-   C64 EMULATOR PAGE
+   THE EMULATOR PAGE
+   One C64 on the left, the four modes on the right. data-mode on
+   .emulator picks the mode view, the selected tab and the instruments
+   under the screen, so the right mode shows from the first paint.
    ====================================== */
 
-.lab-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.25rem 1.5rem;
-    padding: 0.55rem clamp(0.75rem, 2vw, 1.5rem);
-    font-size: 0.875rem;
-    color: var(--ui-text-muted);
-}
-.lab-bar strong { color: var(--ui-text); margin-right: 0.5em; }
-.lab-bar nav { display: flex; flex-wrap: wrap; gap: 0 1rem; }
-.lab-bar a, .lab-output-link {
+.lab-output-link {
+    display: none;
     padding-block: 0.2rem;
     color: var(--tint-cyan);
     text-underline-offset: 0.2em;
 }
-.lab-output-link { display: none; }
-.c64-page {
-    display: flex;
+
+.emulator {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: clamp(1rem, 2vw, 1.5rem);
-    padding: 1rem clamp(0.75rem, 2vw, 1.5rem);
-    min-height: calc(100vh - 100px);
-    box-sizing: border-box;
+    padding: 0.75rem clamp(0.75rem, 2vw, 1.5rem) 1.25rem;
+    min-height: max(calc(100vh - 76px), min(88vh, 54rem));
 }
 
-/* Emulator column - left side (50%) */
-.c64-emulator-column {
-    flex: 1;
+/* The machine column */
+.emu-machine {
     display: flex;
     flex-direction: column;
     align-items: center;
     min-width: 0;
 }
 
-.c64-emulator-panel {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 100%;
-}
-
 /* The frame is what goes full screen; the stage is the 4:3 picture that the
    canvas, the inspector's cell marker and the CRT overlay all share. */
 .screen-frame {
-    width: 725px;
-    max-width: 100%;
+    position: relative;
+    width: 100%;
+    max-width: 820px;
 }
 
 .screen-stage {
@@ -572,25 +581,166 @@ body {
     transition: box-shadow 0.2s, filter 0.3s;
 }
 
-#screen.drag-over {
-    box-shadow: 0 0 30px color-mix(in srgb, var(--tint-cyan) 80%, transparent), 0 0 10px color-mix(in srgb, var(--tint-cyan) 50%, transparent) inset;
+/* Dropping a disk, program or cartridge on the screen inserts and runs it. */
+.screen-drop {
+    position: absolute;
+    inset: 0;
+    display: none;
+    place-items: center;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--c64-blue) 75%, transparent);
+    outline: 3px dashed var(--tint-cyan);
+    outline-offset: -12px;
+    color: var(--tint-cyan);
+    font-family: 'Press Start 2P', monospace;
+    font-size: 0.8rem;
+    pointer-events: none;
+}
+
+.screen-frame.drag-over .screen-drop {
+    display: grid;
+}
+
+/* Over the bottom border while the C64 does not have the keyboard */
+.screen-hint {
+    position: absolute;
+    left: 50%;
+    bottom: 3%;
+    transform: translateX(-50%);
+    padding: 3px 12px;
+    border: 1px solid color-mix(in srgb, var(--tint-yellow) 55%, transparent);
+    border-radius: 14px;
+    background: rgba(0, 0, 0, 0.6);
+    color: var(--tint-yellow);
+    font: inherit;
+    font-size: 0.75rem;
+    white-space: nowrap;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.2s;
+}
+
+.screen-hint:hover,
+.screen-hint:focus-visible {
+    opacity: 1;
+}
+
+.screen-hint[hidden] {
+    display: none;
+}
+
+/* Full screen top bar: only visible in full screen, with Close and Hide/Show monitor */
+.fs-topbar {
+    display: none;
+}
+
+.fs-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--tint-cyan);
+    font-family: 'Michroma', sans-serif;
+    font-size: 0.75rem;
+    letter-spacing: 0.12em;
+}
+
+.fs-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.fs-toggle-panel {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: var(--ui-raised);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-line);
+    border-radius: 4px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.2s, border-color 0.2s, color 0.2s, opacity 0.2s;
+}
+
+.fs-toggle-panel:hover,
+.fs-toggle-panel:focus-visible {
+    background: var(--ui-hover);
+    border-color: var(--c64-light-blue);
+}
+
+.fs-close {
+    background: var(--stop-bg);
+    color: var(--tint-red);
+    border: 1px solid var(--tint-red);
+    border-radius: 4px;
+    padding: 5px 11px;
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: bold;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.2s, color 0.2s, opacity 0.2s;
+}
+
+.fs-close:hover,
+.fs-close:focus-visible {
+    background: var(--tint-red);
+    color: var(--c64-black);
 }
 
 .screen-frame:fullscreen {
     display: flex;
     align-items: center;
     justify-content: center;
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
     background: var(--c64-black);
+    overflow: hidden;
 }
 
 .screen-frame:fullscreen .screen-stage {
     width: min(100vw, 133.33vh);
+    max-height: 100vh;
     box-shadow: none;
 }
 
 .screen-frame:fullscreen #screen,
 .screen-frame:fullscreen .screen-stage {
     border-radius: 0;
+}
+
+.screen-frame:fullscreen .fs-topbar {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.screen-frame:fullscreen .fs-title {
+    display: none;
+}
+
+.screen-frame:fullscreen .fs-close,
+.screen-frame:fullscreen .fs-toggle-panel {
+    opacity: 0.8;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+}
+
+.screen-frame:fullscreen.deck-shown .fs-close,
+.screen-frame:fullscreen.deck-shown .fs-toggle-panel,
+.screen-frame:fullscreen .fs-close:hover,
+.screen-frame:fullscreen .fs-close:focus-visible,
+.screen-frame:fullscreen .fs-toggle-panel:hover,
+.screen-frame:fullscreen .fs-toggle-panel:focus-visible {
+    opacity: 1;
 }
 
 /* An old TV: a darkened gap under every raster line, a vignette and a
@@ -615,13 +765,64 @@ body {
     box-shadow: 0 0 28px color-mix(in srgb, var(--c64-light-blue) 45%, transparent), 0 0 20px rgba(0,0,0,0.5);
 }
 
-/* Screen toolbar in the panel header */
+/* The title and toolbar above the screen */
 .screen-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
+    width: 100%;
+    max-width: 820px;
+    margin-bottom: 12px;
+}
+
+.screen-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--tint-cyan);
+    font-family: 'Michroma', sans-serif;
+    font-size: 0.8rem;
+    letter-spacing: 0.12em;
+}
+
+/* The C64's red power light, and the drive's busy light */
+.power-led,
+.drive-led {
+    display: inline-block;
+    width: 10px;
+    height: 4px;
+    border-radius: 1px;
+}
+
+.power-led {
+    background: #e0432c;
+    box-shadow: 0 0 6px #ff5a3c;
+}
+
+.drive-led {
+    background: #4a2018;
+}
+
+.emulator.drive-busy .drive-led {
+    background: #ff4026;
+    box-shadow: 0 0 6px #ff4026;
+}
+
+.drive-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 7px;
+    border: 1px solid var(--ui-line);
+    border-radius: 3px;
+    color: var(--ui-text-dim);
+    font-size: 0.62rem;
+}
+
+.drive-badge[hidden] {
+    display: none;
 }
 
 .screen-toolbar {
@@ -648,15 +849,25 @@ body {
 }
 
 .screen-toolbar button[aria-pressed="true"] {
-    background: var(--tint-light-blue);
-    border-color: var(--tint-light-blue);
-    color: var(--ui-page);
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
 }
 
 .screen-toolbar button.active[data-screen-action="turbo"] {
     background: var(--c64-light-green);
     border-color: var(--c64-light-green);
     color: var(--c64-black);
+}
+
+/* On a phone the six buttons sit in two even rows of three, rather than
+   five and a straggler. */
+@media (max-width: 600px) {
+    .screen-toolbar {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        width: 100%;
+    }
 }
 
 /* PAUSED / TURBO over the picture */
@@ -687,19 +898,341 @@ body {
     pointer-events: none;
 }
 
-/* Inspector readout under the screen */
+/* The deck under the screen: keyboard, joystick, sound, reset and the C64
+   keys a PC lacks. In full screen it floats over the picture. */
+.screen-deck {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.deck-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 16px;
+}
+
+.deck-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.deck-label {
+    margin-right: 4px;
+    color: var(--ui-text-dim);
+    font-size: 0.75rem;
+}
+
+.screen-deck button {
+    background: var(--ui-raised);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-line);
+    border-radius: 3px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.screen-deck button:hover {
+    background: var(--ui-hover);
+    border-color: var(--c64-light-blue);
+}
+
+.deck-group button[aria-pressed="true"] {
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
+}
+
+.deck-group button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.screen-deck .reset-btn {
+    background: var(--stop-bg);
+    border-color: var(--tint-red);
+    color: var(--tint-red);
+}
+
+.screen-deck .reset-btn:hover {
+    background: var(--tint-red);
+    color: var(--c64-black);
+}
+
+/* Green while the sound is on */
+.screen-deck .mute-btn {
+    background: var(--go-bg);
+    border-color: var(--c64-green);
+    color: var(--tint-green);
+}
+
+.screen-deck .mute-btn.muted {
+    background: var(--ui-raised);
+    border-color: var(--ui-line);
+    color: var(--ui-text);
+}
+
+/* Keycaps: the C64's dark brown keys, and its four tan function keys */
+.key-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+}
+
+.screen-deck .key-strip button {
+    padding: 3px 8px 2px;
+    background: #3b322c;
+    border: 1px solid #5c4d43;
+    border-bottom-width: 3px;
+    border-radius: 4px;
+    color: #f2eee6;
+    font-family: 'Courier New', monospace;
+    font-size: 0.72rem;
+    font-weight: bold;
+}
+
+.screen-deck .key-strip button[data-c64-key^="F"] {
+    background: #c3b69e;
+    border-color: #8d8068;
+    color: #24201c;
+}
+
+.screen-deck .key-strip button:hover {
+    border-color: var(--tint-yellow);
+}
+
+.screen-deck .key-strip button:active {
+    transform: translateY(1px);
+    border-bottom-width: 2px;
+}
+
+.deck-hint {
+    max-width: 640px;
+    color: var(--ui-text-dim);
+    font-size: 0.78rem;
+    line-height: 1.4;
+    text-align: center;
+}
+
+.deck-hint:empty {
+    display: none;
+}
+
+.screen-frame:fullscreen .screen-deck {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    z-index: 3;
+    margin: 0;
+    padding: 10px 14px;
+    background: rgba(20, 22, 23, 0.92);
+    border: 1px solid var(--ui-line);
+    border-radius: 10px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s;
+}
+
+.screen-frame:fullscreen.deck-shown .screen-deck,
+.screen-frame:fullscreen .screen-deck:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.screen-frame:fullscreen .key-target,
+.screen-frame:fullscreen .screen-hint {
+    display: none;
+}
+
+.screen-frame:fullscreen .c64-status {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 3;
+    margin: 0;
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: rgba(20, 22, 23, 0.85);
+    font-size: 0.78rem;
+}
+
+.screen-frame:fullscreen .monitor-dock {
+    display: none;
+}
+
+/* On a widescreen display in full screen, keep controls, Close and the monitor
+   in the side margin(s) beside the 4:3 picture so nothing blocks the C64.
+   When the monitor is hidden (.fs-panel-hidden), centre the 4:3 picture and
+   show only the Close and Show monitor buttons in the right margin. */
+@media (min-aspect-ratio: 15/10) and (min-width: 960px) {
+    .screen-frame:fullscreen .fs-toggle-panel {
+        display: inline-flex;
+    }
+
+    .screen-frame:fullscreen.fs-panel-hidden .screen-deck,
+    .screen-frame:fullscreen.fs-panel-hidden .monitor-dock,
+    .screen-frame:fullscreen.fs-panel-hidden .c64-status {
+        display: none;
+    }
+
+    .screen-frame:fullscreen.fs-panel-hidden .fs-topbar {
+        top: 14px;
+        right: 14px;
+    }
+
+    .screen-frame:fullscreen.fs-panel-hidden .fs-actions {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) clamp(240px, calc(100vw - 133.33vh), 380px);
+        grid-template-rows: auto auto auto minmax(0, 1fr);
+        grid-template-areas:
+            "stage top"
+            "stage deck"
+            "stage status"
+            "stage dock";
+        align-items: stretch;
+        justify-items: stretch;
+        padding: 0;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden):not([data-monitor="off"]) {
+        grid-template-columns: minmax(0, 1fr) clamp(320px, calc(100vw - 133.33vh), 480px);
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .screen-stage {
+        grid-area: stage;
+        align-self: center;
+        justify-self: center;
+        width: min(100%, 133.33vh);
+        max-height: 100vh;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .fs-topbar {
+        grid-area: top;
+        position: static;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 12px 14px 10px;
+        background: var(--ui-page);
+        border-left: 1px solid var(--ui-line);
+        border-bottom: 1px solid var(--ui-line-soft);
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .fs-title {
+        display: inline-flex;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .fs-close,
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .fs-toggle-panel {
+        opacity: 1;
+        box-shadow: none;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .screen-deck {
+        grid-area: deck;
+        position: static;
+        transform: none;
+        opacity: 1;
+        pointer-events: auto;
+        margin: 0;
+        padding: 10px 12px;
+        background: var(--ui-page);
+        border: 0;
+        border-left: 1px solid var(--ui-line);
+        border-bottom: 1px solid var(--ui-line-soft);
+        border-radius: 0;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .deck-row {
+        gap: 6px 10px;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .c64-status {
+        grid-area: status;
+        position: static;
+        margin: 0;
+        padding: 6px 12px;
+        background: var(--ui-page);
+        border-left: 1px solid var(--ui-line);
+        border-radius: 0;
+        text-align: left;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .c64-status:empty {
+        display: none;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .monitor-dock {
+        grid-area: dock;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        margin: 0;
+        padding: 10px 12px 14px;
+        background: var(--ui-page);
+        border-left: 1px solid var(--ui-line);
+        overflow-y: auto;
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .program-view-columns {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* On ultra-wide displays, centre the 4:3 screen with controls on the left
+   and Close + the monitor on the right (unless hidden). */
+@media (min-aspect-ratio: 20/10) and (min-width: 1400px) {
+    .screen-frame:fullscreen:not(.fs-panel-hidden),
+    .screen-frame:fullscreen:not(.fs-panel-hidden):not([data-monitor="off"]) {
+        grid-template-columns: minmax(220px, 1fr) auto minmax(320px, 1fr);
+        grid-template-rows: auto auto minmax(0, 1fr);
+        grid-template-areas:
+            "deck stage top"
+            "deck stage status"
+            "deck stage dock";
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .screen-stage {
+        width: min(calc(100vw - 560px), 133.33vh);
+    }
+
+    .screen-frame:fullscreen:not(.fs-panel-hidden) .screen-deck {
+        border-left: 0;
+        border-right: 1px solid var(--ui-line);
+        border-bottom: 0;
+        justify-content: center;
+        overflow-y: auto;
+    }
+}
+
+/* Inspector readout inside the Screen monitor pane */
 .screen-inspector {
     display: flex;
     align-items: center;
     gap: 12px;
-    width: 725px;
-    max-width: 100%;
-    min-height: 66px;
-    margin-top: 10px;
-    padding: 8px 12px;
+    width: 100%;
+    min-height: 64px;
+    padding: 10px 12px;
     background: var(--ui-panel);
-    border: 1px solid var(--ui-line-soft);
-    border-radius: 6px;
+    border-radius: 0 0 6px 6px;
 }
 
 .inspector-glyph {
@@ -736,6 +1269,14 @@ body {
     font-size: 0.75rem;
 }
 
+/* The inspector follows a hovering pointer; a finger lifts straight away. */
+@media (hover: none) {
+    [data-monitor-tab="screen"],
+    .screen-inspector {
+        display: none;
+    }
+}
+
 kbd {
     display: inline-block;
     padding: 0 5px;
@@ -749,123 +1290,6 @@ kbd {
     line-height: 1.4;
 }
 
-.c64-controls {
-    margin-top: 15px;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-}
-
-.c64-controls button {
-    background: var(--ui-raised);
-    color: var(--ui-text);
-    border: 1px solid var(--ui-line);
-    padding: 8px 16px;
-    cursor: pointer;
-    border-radius: 3px;
-    font-size: 0.875rem;
-    transition: background 0.2s, border-color 0.2s, color 0.2s;
-}
-
-.c64-controls button:hover {
-    background: var(--ui-hover);
-    border-color: var(--c64-light-blue);
-}
-
-.c64-controls button.reset-btn {
-    background: var(--stop-bg);
-    border-color: var(--tint-red);
-    color: var(--tint-red);
-}
-
-.c64-controls button.reset-btn:hover {
-    background: var(--tint-red);
-    color: var(--c64-black);
-}
-
-/* Green while the sound is on */
-.c64-controls button.mute-btn {
-    background: var(--go-bg);
-    border-color: var(--c64-green);
-    color: var(--tint-green);
-}
-
-.c64-controls button.mute-btn:hover {
-    border-color: var(--tint-green);
-}
-
-.c64-controls button.mute-btn.muted {
-    background: var(--ui-raised);
-    border-color: var(--ui-line);
-    color: var(--ui-text);
-}
-
-.c64-controls button.mute-btn.muted:hover {
-    background: var(--ui-hover);
-    border-color: var(--c64-light-blue);
-}
-
-.c64-joystick-controls {
-    margin-top: 10px;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    align-items: center;
-    gap: 8px;
-}
-
-.c64-joystick-controls .joystick-label {
-    color: var(--ui-text-dim);
-    font-size: 0.8rem;
-    margin-right: 4px;
-}
-
-.c64-joystick-controls .joystick-hint {
-    color: var(--ui-text-dim);
-    font-size: 0.7rem;
-    margin-left: 4px;
-}
-
-.c64-joystick-controls button {
-    background: var(--ui-raised);
-    color: var(--ui-text);
-    border: 1px solid var(--ui-line);
-    padding: 6px 16px;
-    cursor: pointer;
-    border-radius: 3px;
-    font-size: 0.8rem;
-    font-weight: bold;
-    transition: background 0.2s, border-color 0.2s;
-}
-
-.c64-joystick-controls button:hover {
-    background: var(--ui-hover);
-    border-color: var(--c64-light-blue);
-}
-
-.c64-joystick-controls button.active {
-    background: var(--c64-light-blue);
-    border-color: var(--c64-light-blue);
-    color: var(--c64-white);
-}
-
-.c64-info {
-    margin-top: 15px;
-    color: var(--ui-text-muted);
-    font-size: 0.9375rem;
-    text-align: center;
-    max-width: 640px;
-    line-height: 1.5;
-}
-
-.c64-info code {
-    background: var(--ui-raised);
-    padding: 2px 6px;
-    border-radius: 3px;
-    color: var(--tint-cyan);
-}
-
 .c64-status {
     margin-top: 10px;
     color: var(--tint-yellow);
@@ -876,47 +1300,246 @@ kbd {
     display: none;
 }
 
-/* Editor panel on right side (50%) */
-.c64-editor-panel {
-    flex: 1;
+/* Unified, mode-responsive monitor dock under the screen */
+.monitor-dock {
+    width: 100%;
+    margin-top: 12px;
+}
+
+.monitor-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 6px 10px;
+    background: var(--ui-panel);
+    border: 1px solid var(--ui-line);
+    border-radius: 6px;
+}
+
+.screen-frame:not([data-monitor="off"]) .monitor-bar {
+    border-radius: 6px 6px 0 0;
+    border-bottom-color: var(--ui-line-soft);
+}
+
+.monitor-bar-title {
+    color: var(--tint-cyan);
+    font-size: 0.72rem;
+    font-weight: bold;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.monitor-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.monitor-tabs button {
+    background: var(--ui-raised);
+    color: var(--ui-text-muted);
+    border: 1px solid var(--ui-line);
+    border-radius: 4px;
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.monitor-tabs button:hover {
+    border-color: var(--c64-light-blue);
+    color: var(--ui-text);
+}
+
+.monitor-tabs button[aria-selected="true"] {
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
+}
+
+.monitor-panes {
+    border: 1px solid var(--ui-line);
+    border-top: 0;
+    border-radius: 0 0 6px 6px;
+    background: var(--ui-panel);
+}
+
+.screen-frame[data-monitor="off"] .monitor-panes {
+    display: none;
+}
+
+.monitor-pane {
+    display: none;
+}
+
+.screen-frame[data-monitor="basic"] [data-monitor-pane="basic"],
+.screen-frame[data-monitor="cpu"] [data-monitor-pane="cpu"],
+.screen-frame[data-monitor="screen"] [data-monitor-pane="screen"] {
+    display: block;
+}
+
+/* The 6510 & memory monitor inside its dock pane */
+.monitor {
+    width: 100%;
+    padding: 8px 10px 10px;
+}
+
+.monitor > summary {
+    display: none;
+}
+
+.monitor .register-display {
+    margin-top: 0;
+}
+
+.monitor-hint {
+    margin-left: 6px;
+    color: var(--ui-text-dim);
+    font-size: 0.75rem;
+}
+
+/* Cinema: the screen as big as the window on a dark surround, the panel
+   below it. The surround reaches the window's edges past the page padding. */
+.emulator.theatre {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.emulator.theatre .emu-machine {
+    padding-block: 0.75rem 1rem;
+    background: #050506;
+    box-shadow: 0 0 0 100vmax #050506;
+    clip-path: inset(0 -100vmax);
+}
+
+.emulator.theatre .screen-header,
+.emulator.theatre .screen-frame {
+    width: min(100%, max(725px, calc((100svh - 15rem) * 4 / 3)));
+    max-width: none;
+}
+
+.emulator.theatre .screen-stage {
+    /* Leave room for the header, the toolbar and the deck below the screen. */
+    width: min(100%, calc((100svh - 15rem) * 4 / 3));
+    margin-inline: auto;
+}
+
+.emulator.theatre .emu-panel {
+    contain: none;
+    height: min(92svh, 60rem);
+}
+
+/* The modes */
+.emu-panel {
     display: flex;
     flex-direction: column;
-    min-height: 0;
-    align-self: stretch;
-    overflow: hidden;
     min-width: 0;
-    /* The workspace, not the line-number stack, determines editor height. */
+    min-height: 0;
+    /* The machine column, not the editor's thousands of lines, sets the height. */
     contain: size;
 }
 
-.c64-editor-panel h2 {
-    color: var(--tint-cyan);
-    font-size: 1.2rem;
-    margin: 0;
+.mode-bar {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 12px;
+    border-bottom: 2px solid var(--ui-line);
 }
 
-.c64-editor-panel .panel-header {
+.mode-bar a {
+    flex: 1;
+    margin-bottom: -2px;
+    padding: 9px 4px 8px;
+    border: 1px solid var(--ui-line);
+    border-bottom: 2px solid var(--ui-line);
+    border-radius: 6px 6px 0 0;
+    background: var(--ui-raised);
+    color: var(--ui-text-muted);
+    font-family: 'Press Start 2P', monospace;
+    font-size: clamp(0.55rem, 0.9vw, 0.7rem);
+    letter-spacing: 0.04em;
+    text-align: center;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.mode-bar a:hover {
+    color: var(--ui-text);
+    border-color: var(--c64-light-blue);
+}
+
+.emulator[data-mode="basic"] [data-mode-tab="basic"],
+.emulator[data-mode="asm"] [data-mode-tab="asm"],
+.emulator[data-mode="games"] [data-mode-tab="games"],
+.emulator[data-mode="load"] [data-mode-tab="load"] {
+    background: var(--ui-page);
+    border-color: var(--tint-yellow) var(--tint-yellow) var(--ui-page);
+    color: var(--tint-yellow);
+}
+
+.mode-view {
+    display: none;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.emulator[data-mode="basic"] [data-mode-view="basic"],
+.emulator[data-mode="asm"] [data-mode-view="asm"],
+.emulator[data-mode="games"] [data-mode-view="games"],
+.emulator[data-mode="load"] [data-mode-view="load"] {
+    display: flex;
+}
+
+.mode-toolbar {
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-bottom: 8px;
 }
 
-/* Sample selector dropdown */
+.mode-caption {
+    min-height: 2.9em;
+    margin-bottom: 10px;
+    color: var(--ui-text-muted);
+    font-family: system-ui, sans-serif;
+    font-size: 0.875rem;
+    line-height: 1.45;
+}
+
+.type-buttons {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.type-buttons button {
+    background: var(--ui-raised);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-line);
+    border-radius: 3px;
+    padding: 6px 12px;
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.type-buttons button:hover {
+    background: var(--ui-hover);
+    border-color: var(--c64-light-blue);
+}
+
+/* Program picker */
 .sample-selector {
     display: flex;
     align-items: center;
     gap: 10px;
-    margin-bottom: 12px;
     min-width: 0;
-    max-width: 100%;
-}
-
-/* Panel headers already provide the spacing */
-.panel-header .sample-selector {
-    margin-bottom: 0;
-}
-
-/* Line the emulator's panel header up with the screen below it */
-.c64-emulator-panel .panel-header {
-    width: 725px;
     max-width: 100%;
 }
 
@@ -931,9 +1554,10 @@ kbd {
     border: 1px solid var(--ui-line);
     border-radius: 4px;
     padding: 8px 12px;
+    font-family: inherit;
     font-size: 0.875rem;
     cursor: pointer;
-    width: 200px;
+    width: 240px;
     min-width: 0;
     max-width: 100%;
 }
@@ -959,51 +1583,409 @@ kbd {
     padding: 4px;
 }
 
-.c64-editor-panel #basic-editor,
-.c64-editor-panel #asm-editor {
+.mode-editor {
     flex: 1;
     display: flex;
     flex-direction: column;
+    min-width: 0;
     min-height: 0;
 }
 
-.c64-editor-panel .basic-editor {
+.mode-editor .basic-editor {
     flex: 1;
     display: flex;
     flex-direction: column;
 }
 
-.c64-editor-panel .editor-container {
+.mode-editor .editor-container {
     flex: 1;
-    min-height: 300px;
+    min-height: 420px;
     max-height: none;
 }
 
-/* Live program view under the BASIC editor */
-.program-view {
-    flex: 0 1 auto;
-    min-height: 0;
-    max-height: 320px;
-    overflow: auto;
-    margin-top: 12px;
+/* GAMES: a shelf of game tiles, each with its own colour stripe */
+.game-shelf {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.game-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    height: 100%;
+    padding: 8px 10px 8px 16px;
+    background: linear-gradient(90deg, var(--tile) 0 6px, var(--ui-raised) 6px);
+    border: 1px solid var(--ui-line);
+    border-radius: 5px;
+    color: var(--ui-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s, transform 0.15s;
+}
+
+.game-tile:hover {
+    border-color: var(--c64-light-blue);
+    transform: translateY(-1px);
+}
+
+.game-tile.current {
+    border-color: var(--tint-yellow);
+    box-shadow: inset 0 0 0 1px var(--tint-yellow);
+}
+
+.game-tile-title {
+    font-size: 0.9rem;
+    font-weight: bold;
+}
+
+.game-tile-style {
+    color: var(--ui-text-dim);
+    font-family: system-ui, sans-serif;
+    font-size: 0.72rem;
+    line-height: 1.3;
+}
+
+.games-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-bottom: 10px;
+}
+
+.games-bar .mode-caption {
+    flex: 1 1 16rem;
+    margin-bottom: 0;
+}
+
+.games-disk-link {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 11px;
+    background: var(--ui-raised);
+    border: 1px solid var(--ui-line);
+    border-radius: 5px;
+    color: var(--tint-cyan);
+    font-family: system-ui, sans-serif;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.games-disk-link:hover {
+    border-color: var(--tint-cyan);
+    background: var(--ui-panel);
+}
+
+.games-disk-link:focus-visible {
+    outline: 2px solid var(--tint-yellow);
+    outline-offset: 2px;
+}
+
+/* LOAD: drop zone, the drive and cartridge, the shelf and machine settings */
+.load-view {
+    gap: 14px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.load-drop {
+    padding: 14px 16px;
+    background: var(--ui-panel);
+    border: 2px dashed var(--ui-line-strong);
+    border-radius: 8px;
+    color: var(--ui-text-muted);
+    font-family: system-ui, sans-serif;
+    font-size: 0.875rem;
+    text-align: center;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.load-drop.drag-over {
+    border-color: var(--tint-cyan);
+    background: color-mix(in srgb, var(--c64-blue) 40%, var(--ui-panel));
+}
+
+.load-drop p + p {
+    margin-top: 8px;
+}
+
+.load-drop code {
+    color: var(--tint-cyan);
+}
+
+.load-drop-title {
+    color: var(--tint-cyan);
+    font-family: 'Press Start 2P', monospace;
+    font-size: 0.68rem;
+    line-height: 1.7;
+}
+
+.load-privacy {
+    color: var(--ui-text-dim);
+    font-size: 0.78rem;
+}
+
+.load-view button {
+    background: var(--ui-raised);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-line);
+    border-radius: 3px;
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+}
+
+.load-view button:hover {
+    background: var(--ui-hover);
+    border-color: var(--c64-light-blue);
+}
+
+.load-view button.go,
+.load-view .load-open {
+    background: var(--go-bg);
+    border-color: var(--c64-green);
+    color: var(--tint-green);
+}
+
+.load-view button.go:hover,
+.load-view .load-open:hover {
+    background: var(--c64-light-green);
+    border-color: var(--c64-light-green);
+    color: var(--c64-black);
+}
+
+.load-view .load-open {
+    padding: 7px 16px;
+    /* A control, so the UI's face rather than the drop zone's reading one */
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    font-size: 0.85rem;
+}
+
+.media-card {
+    flex: none;
     background: var(--ui-panel);
     border: 1px solid var(--ui-line);
-    border-radius: 6px;
-    color: var(--ui-text-muted);
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.media-card[hidden] {
+    display: none;
+}
+
+.media-card-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--ui-line-soft);
+}
+
+.media-card-header h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ui-text);
+    font-size: 0.95rem;
+}
+
+.media-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.media-note {
+    padding: 6px 10px;
+    color: var(--ui-text-dim);
+    font-family: system-ui, sans-serif;
+    font-size: 0.8rem;
+}
+
+.media-note:empty {
+    display: none;
+}
+
+/* The disk's directory, drawn in the C64's own characters, light blue on
+   blue as LOAD"$",8 then LIST shows it */
+.directory {
+    list-style: none;
+    max-height: 24rem;
+    margin: 0;
+    padding: 10px 12px;
+    overflow-y: auto;
+    background: var(--c64-blue);
+}
+
+.dir-entry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 22px;
+    padding: 1px 4px;
+    border-radius: 3px;
+}
+
+.dir-entry:hover,
+.dir-entry:focus-within {
+    background: color-mix(in srgb, var(--c64-light-blue) 45%, transparent);
+}
+
+.dir-line {
+    display: block;
+    flex: none;
+    width: min(100%, calc(var(--chars) * 2 * 8px));
+    height: auto;
+    image-rendering: pixelated;
+}
+
+.dir-actions {
+    display: flex;
+    gap: 4px;
+    margin-left: auto;
+    opacity: 0.35;
+    transition: opacity 0.15s;
+}
+
+.dir-entry:hover .dir-actions,
+.dir-entry:focus-within .dir-actions {
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .dir-actions {
+        opacity: 1;
+    }
+}
+
+.load-view .dir-actions button {
+    padding: 1px 7px;
+    font-size: 0.72rem;
+}
+
+.shelf h3,
+.machine-settings h3 {
+    margin-bottom: 6px;
+}
+
+.shelf-list {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+    gap: 6px;
+}
+
+.shelf-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    background: var(--ui-raised);
+    border: 1px solid var(--ui-line);
+    border-radius: 5px;
+}
+
+.shelf-item.current {
+    border-color: var(--tint-yellow);
+}
+
+.load-view .shelf-open {
+    flex: 1;
+    min-width: 0;
+    padding: 2px 4px;
+    background: none;
+    border: none;
+    text-align: left;
+}
+
+.shelf-name {
+    display: block;
+    overflow: hidden;
+    color: var(--ui-text);
     font-size: 0.85rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.shelf-kind {
+    display: block;
+    color: var(--ui-text-dim);
+    font-size: 0.7rem;
+}
+
+.load-view .shelf-forget {
+    padding: 2px 6px;
+    background: none;
+    border-color: transparent;
+    color: var(--ui-text-dim);
+}
+
+.machine-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.85rem;
+}
+
+.setting-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    color: var(--ui-text-muted);
+}
+
+.setting-label {
+    min-width: 6.5rem;
+    color: var(--ui-text-dim);
+}
+
+.load-view .setting-row button[aria-pressed="true"] {
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
+}
+
+/* Live BASIC program view inside the shared monitor dock under the screen */
+.program-view {
+    width: 100%;
+    min-width: 0;
+    margin-top: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0 0 6px 6px;
+    color: var(--ui-text-muted);
+    font-size: 0.82rem;
 }
 
 .program-view summary {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 8px 12px;
+    gap: 6px;
+    padding: 8px 12px 6px;
     cursor: pointer;
-    position: sticky;
-    top: 0;
-    background: var(--ui-panel);
-    z-index: 1;
+    list-style: none;
+}
+
+.program-view summary::-webkit-details-marker {
+    display: none;
 }
 
 .program-view-title {
@@ -1044,11 +2026,6 @@ kbd {
 
 .program-view h4 {
     margin: 0 0 6px;
-    color: var(--ui-text-dim);
-    font-size: 0.75rem;
-    font-weight: normal;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
 }
 
 .program-view-now {
@@ -1080,7 +2057,7 @@ kbd {
 
 .program-view-columns section {
     min-width: 0;
-    max-height: 132px;
+    max-height: 150px;
     overflow: auto;
 }
 
@@ -1213,417 +2190,37 @@ kbd {
     }
 }
 
-/* ======================================
-   SAMPLE GALLERY AND DEMO REEL (BASIC page)
-   ====================================== */
-
-.gallery-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 12px 24px;
-}
-
-.demo-reel-btn {
-    background: var(--ui-raised);
-    color: var(--tint-cyan);
-    border: 1px solid var(--tint-cyan);
-    padding: 8px 16px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 0.9rem;
-}
-
-.demo-reel-btn:hover {
-    background: var(--ui-hover);
-}
-
-.demo-reel-btn[aria-pressed="true"] {
-    background: var(--c64-cyan);
-    color: var(--c64-black);
-}
-
-.gallery-filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 16px;
-}
-
-.gallery-filters button {
-    background: transparent;
-    color: var(--ui-text-muted);
-    border: 1px solid var(--ui-line);
-    border-radius: 14px;
-    padding: 4px 12px;
-    font-size: 0.85rem;
-    cursor: pointer;
-}
-
-.gallery-filters button:hover {
-    border-color: var(--c64-light-blue);
-}
-
-.gallery-filters button[aria-pressed="true"] {
-    background: var(--c64-light-blue);
-    border-color: var(--c64-light-blue);
-    color: var(--c64-white);
-}
-
-.gallery-grid {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 16px;
-}
-
-.gallery-card {
-    display: flex;
-    flex-direction: column;
-    background: var(--ui-panel);
-    border: 1px solid var(--ui-line-soft);
-    border-radius: 8px;
-    overflow: hidden;
-    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.gallery-card[hidden] {
-    display: none;
-}
-
-.gallery-card:hover,
-.gallery-card:focus-within {
-    border-color: var(--c64-light-blue);
-    transform: translateY(-2px);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-}
-
-/* The sample in the editor */
-.gallery-card.active {
-    border-color: var(--tint-yellow);
-}
-
-.gallery-run {
-    display: block;
-    width: 100%;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-}
-
-.gallery-run:focus-visible {
-    outline: 2px solid var(--tint-yellow);
-    outline-offset: -2px;
-}
-
-.gallery-preview {
-    position: relative;
-    display: block;
-    aspect-ratio: 384 / 272;
-    background: var(--c64-black);
-}
-
-.gallery-preview img {
-    display: block;
-    width: 100%;
-    height: 100%;
-}
-
-/* A hint of CRT scanlines over the recording */
-.gallery-preview::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.14) 0 1px, transparent 1px 3px);
-    pointer-events: none;
-}
-
-.gallery-play,
-.gallery-loaded {
-    position: absolute;
-    bottom: 8px;
-    padding: 2px 8px;
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.8);
-    font-family: 'Courier New', monospace;
-    font-size: 0.75rem;
-    font-weight: bold;
-    z-index: 1;
-}
-
-.gallery-play {
-    right: 8px;
-    color: var(--tint-green);
-    opacity: 0;
-    transition: opacity 0.15s ease;
-}
-
-.gallery-loaded {
-    left: 8px;
-    color: var(--tint-yellow);
-    display: none;
-}
-
-.gallery-card:hover .gallery-play,
-.gallery-run:focus-visible .gallery-play {
-    opacity: 1;
-}
-
-.gallery-card.active .gallery-loaded {
-    display: block;
-}
-
-.gallery-title {
-    display: block;
-    padding: 10px 12px 0;
-    color: var(--ui-text);
-    font-weight: bold;
-}
-
-.gallery-sound {
-    font-size: 0.85em;
-}
-
-.gallery-description {
-    flex: 1;
-    margin: 4px 12px 8px;
-    color: var(--ui-text-dim);
-    font-size: 0.85rem;
-    line-height: 1.45;
-}
-
-.gallery-tags {
-    list-style: none;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin: 0 12px 12px;
-    padding: 0;
-}
-
-.gallery-tags li {
-    padding: 1px 6px;
-    border: 1px solid color-mix(in srgb, var(--tint-cyan) 40%, transparent);
-    border-radius: 3px;
-    color: var(--tint-cyan);
-    font-family: 'Courier New', monospace;
-    font-size: 0.72rem;
-}
-
-.demo-reel-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
-    width: 725px;
-    max-width: 100%;
-    margin-top: 10px;
-    padding: 6px 10px;
-    box-sizing: border-box;
-    background: var(--ui-panel);
-    border: 1px solid var(--tint-cyan);
-    border-radius: 6px;
-}
-
-.demo-reel-bar[hidden] {
-    display: none;
-}
-
-.demo-reel-label {
-    color: var(--tint-cyan);
-    font-size: 0.75rem;
-    font-weight: bold;
-    letter-spacing: 0.08em;
-}
-
-.demo-reel-title {
-    flex: 1;
-    min-width: 0;
-    color: var(--ui-text);
-}
-
-.demo-reel-progress {
-    width: 80px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--ui-raised);
-    overflow: hidden;
-}
-
-.demo-reel-progress span {
-    display: block;
-    width: 100%;
-    height: 100%;
-    background: var(--c64-cyan);
-    transform: scaleX(0);
-    transform-origin: left;
-}
-
-.demo-reel-progress span.running {
-    animation: demo-reel-progress var(--demo-seconds, 12s) linear forwards;
-}
-
-@keyframes demo-reel-progress {
-    from { transform: scaleX(0); }
-    to { transform: scaleX(1); }
-}
-
-.demo-reel-bar button {
-    background: var(--ui-raised);
-    color: var(--ui-text);
-    border: 1px solid var(--ui-line);
-    padding: 4px 10px;
-    border-radius: 3px;
-    font-size: 0.8rem;
-    cursor: pointer;
-}
-
-.demo-reel-bar button:hover {
-    background: var(--ui-hover);
-    border-color: var(--c64-light-blue);
-}
-
-@media (max-width: 520px) {
-    .gallery-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-    }
-
-    .gallery-description {
-        font-size: 0.78rem;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .gallery-card,
-    .gallery-play {
-        transition: none;
-    }
-
-    .gallery-card:hover,
-    .gallery-card:focus-within {
-        transform: none;
-    }
-
-    .demo-reel-progress {
-        display: none;
-    }
-}
-
-/* BASIC syntax colors */
-.basic-code .keyword { color: var(--syntax-keyword); font-weight: bold; }
-.basic-code .string { color: var(--syntax-string); }
-.basic-code .number { color: var(--syntax-number); }
-.basic-code .variable { color: var(--syntax-variable); }
-.basic-code .line-num { color: var(--syntax-line-number); }
-
-/* ASM syntax colors */
-.asm-code .mnemonic { color: var(--syntax-keyword); font-weight: bold; }
-.asm-code .register { color: var(--syntax-line-number); }
-.asm-code .number { color: var(--syntax-number); }
-.asm-code .label { color: var(--syntax-variable); }
-.asm-code .directive { color: var(--syntax-function); }
-.asm-code .comment { color: var(--syntax-comment); font-style: italic; }
-
-.basic-commands {
-    width: 100%;
-    border-collapse: collapse;
-}
-
-.basic-commands :is(th, td) {
-    padding: 0.5rem 0.35rem;
-    text-align: left;
-    vertical-align: baseline;
-    border-bottom: 1px solid var(--ui-line-soft);
-}
-
-.basic-commands th {
-    width: 30%;
-    padding-inline-start: 0;
-    font-weight: 500;
-}
-
-.game-card {
-    display: flex;
-    flex-direction: column;
-}
-
-/* The game in the editor */
-.game-card.current {
-    border-color: var(--tint-yellow);
-}
-
-.game-card .game-style {
-    margin-top: 0.2rem;
-    color: var(--ui-text-dim);
-    font-style: italic;
-}
-
-.game-card ul:last-of-type { margin-bottom: 1rem; }
-
-/* Pushed to the bottom, so the buttons line up across a row of cards */
-.game-card .game-play {
-    margin-top: auto;
-    align-self: flex-start;
-    padding: 8px 18px;
-    background: var(--go-bg);
-    color: var(--tint-green);
-    border: 1px solid var(--c64-green);
-    border-radius: 4px;
-    font-weight: bold;
-    cursor: pointer;
-    transition: background 0.2s, color 0.2s;
-}
-
-.game-card .game-play:hover {
-    background: var(--c64-light-green);
-    color: var(--c64-black);
-}
-
 @media (max-width: 1024px) {
-    .c64-page {
-        flex-direction: column;
-        height: auto;
+    .emulator {
+        grid-template-columns: minmax(0, 1fr);
     }
+
     .lab-output-link {
         display: block;
         align-self: flex-start;
         margin-block: 0.4rem;
         font-size: 0.875rem;
     }
-    
-    .c64-emulator-column {
-        flex: none;
-        width: 100%;
-    }
-    
-    .c64-emulator-panel {
-        position: relative;
-        top: 0;
-    }
-    
+
     #screen {
         width: 100%;
         max-width: 100%;
         height: auto;
         aspect-ratio: 4 / 3;
     }
-    
-    .c64-editor-panel {
+
+    .emu-panel {
         contain: none;
         max-width: 100%;
     }
 
-    /* Bound the code area without clipping wrapped controls or error feedback. */
-    .c64-editor-panel .editor-container {
-        flex: 0 0 300px;
+    /* Give the editor generous height when stacked beneath the screen. */
+    .mode-editor .editor-container {
+        flex: 0 0 min(65vh, 36rem);
+    }
+
+    .load-view {
+        overflow: visible;
     }
 }
 
@@ -1716,7 +2313,7 @@ kbd {
     white-space: nowrap;
 }
 
-/* Registers in hex, decimal and binary (asm.html) */
+/* Registers in hex, decimal and binary (the monitor) */
 .register-display {
     width: 725px;
     max-width: 100%;
@@ -1880,20 +2477,6 @@ kbd {
     margin-left: 8px;
 }
 
-.asm-code .string {
-    color: var(--tint-yellow);
-}
-
-/* Assembly controls */
-.asm-controls {
-    gap: 6px !important;
-}
-
-.asm-controls button {
-    font-size: 0.8125rem !important;
-    padding: 6px 12px !important;
-}
-
 /* ======================================
    HARDWARE SIMULATOR PAGE
    ====================================== */
@@ -2023,9 +2606,9 @@ kbd {
 
 /* The scenario on the diagram and in the log */
 .scenario-btn[aria-current="true"] {
-    background: var(--c64-light-blue);
-    border-color: var(--c64-light-blue);
-    color: var(--c64-white);
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
 }
 
 .scenario-name {
@@ -2040,7 +2623,7 @@ kbd {
 }
 
 .scenario-btn[aria-current="true"] .scenario-blurb {
-    color: var(--c64-white);
+    color: var(--selected-ink);
 }
 
 .trace-controls {
@@ -2367,8 +2950,6 @@ kbd {
 
 .control-group h3 {
     margin-bottom: 8px;
-    color: var(--tint-yellow);
-    font-size: 0.8125rem;
 }
 
 .control-hint {
@@ -2448,9 +3029,9 @@ kbd {
 }
 
 .vic-bank-btn.active {
-    background: var(--c64-purple);
-    border-color: var(--tint-purple);
-    color: var(--ui-text);
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
 }
 
 .bank-num {
@@ -2493,14 +3074,14 @@ kbd {
 }
 
 .preset-btn.active {
-    background: var(--c64-light-blue);
-    border-color: var(--c64-light-blue);
-    color: var(--c64-white);
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
 }
 
 .preset-btn.active .preset-use,
 .preset-btn.active code {
-    color: var(--c64-white);
+    color: var(--selected-ink);
 }
 
 /* Register readouts carry the machine's colours */
@@ -3088,21 +3669,92 @@ kbd {
     gap: 12px;
 }
 
-.guide-jumps a, .info-column a,
-.gallery-header a {
+.guide-jumps a, .info-column a, .error-help a {
     color: var(--tint-cyan);
     text-decoration: underline;
     text-underline-offset: 0.18em;
 }
 
-.guide-jumps a:hover, .info-column a:hover,
-.gallery-header a:hover {
+.guide-jumps a:hover, .info-column a:hover, .error-help a:hover {
     color: var(--tint-green);
 }
 
 .about-logo {
     width: clamp(4rem, 9vw, 7rem);
     height: auto;
+}
+
+/* Error pages (error.html): the failure as the C64 would print it, in its
+   blue screen and light blue border, then the way back to the site. */
+.error-page {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    align-items: center;
+    gap: clamp(1.25rem, 3vw, 2.5rem);
+}
+
+.error-screen {
+    aspect-ratio: 4 / 3;
+    padding: clamp(0.6rem, 2vw, 1.1rem);
+    border: clamp(0.75rem, 2.4vw, 1.6rem) solid var(--c64-light-blue);
+    border-radius: 6px;
+    background: var(--c64-blue);
+    color: var(--tint-light-blue);
+    font-family: 'Press Start 2P', monospace;
+    font-size: clamp(0.55rem, 2.3vw, 0.8rem);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* The cursor, waiting on the line after READY. */
+.error-screen::after {
+    content: "";
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    vertical-align: top;
+    background: currentColor;
+    animation: c64-cursor 1s steps(1) infinite;
+}
+
+@keyframes c64-cursor {
+    50% {
+        opacity: 0;
+    }
+}
+
+.error-help p {
+    max-width: 60ch;
+}
+
+.error-help .error-lead {
+    margin-bottom: 0.35rem;
+    color: var(--ui-text);
+    font-size: 1.15rem;
+}
+
+.error-help code {
+    color: var(--tint-cyan);
+    overflow-wrap: anywhere;
+}
+
+.error-pages {
+    display: grid;
+    gap: 0.65rem;
+    margin-top: 1rem;
+    list-style: none;
+}
+
+.error-pages a {
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    font-weight: bold;
+}
+
+.error-pages span {
+    display: block;
+    color: var(--ui-text-dim);
+    font-size: 0.9rem;
 }
 
 /* ==========================================
@@ -3370,7 +4022,7 @@ kbd {
     border-radius: 2px;
 }
 
-/* Play your own .sid */
+/* Play your own .sid: a go button and a drop zone, as in the emulator's LOAD mode */
 .sid-upload {
     display: flex;
     flex-wrap: wrap;
@@ -3385,25 +4037,26 @@ kbd {
 }
 
 .sid-upload.drag-over {
-    border-color: var(--c64-light-green);
-    background: color-mix(in srgb, var(--c64-light-green) 8%, transparent);
+    border-color: var(--tint-cyan);
+    background: color-mix(in srgb, var(--c64-blue) 40%, var(--ui-panel));
 }
 
 .sid-upload-btn {
-    background: var(--ui-raised);
-    border: 1px solid var(--c64-light-blue);
+    background: var(--go-bg);
+    border: 1px solid var(--c64-green);
     border-radius: 4px;
-    color: var(--tint-light-blue);
+    color: var(--tint-green);
     padding: 4px 10px;
     cursor: pointer;
     white-space: nowrap;
     font: inherit;
+    transition: background 0.2s, border-color 0.2s, color 0.2s;
 }
 
-.sid-upload-btn:hover,
-.sid-upload-btn:focus-visible {
-    background: var(--c64-light-blue);
-    color: var(--c64-white);
+.sid-upload-btn:hover {
+    background: var(--c64-light-green);
+    border-color: var(--c64-light-green);
+    color: var(--c64-black);
 }
 
 .sid-upload a {
@@ -3419,8 +4072,6 @@ kbd {
 }
 
 .filter-header {
-    color: var(--tint-yellow);
-    font-weight: bold;
     margin-bottom: 0.75rem;
     text-align: center;
 }
@@ -3438,7 +4089,7 @@ kbd {
     gap: 0.25rem;
 }
 
-.filter-param .param-label {
+.param-label {
     color: var(--ui-text-muted);
     font-size: 0.75rem;
 }
@@ -3525,11 +4176,8 @@ kbd {
 }
 
 .register-header {
-    color: var(--tint-yellow);
-    font-weight: bold;
     margin-bottom: 0.5rem;
     text-align: center;
-    font-size: 0.85rem;
 }
 
 .register-grid {
@@ -3599,11 +4247,7 @@ kbd {
 
 /* Caption above the song and track pickers */
 .selector-label {
-    color: var(--ui-text-muted);
-    font-size: 0.8rem;
-    text-transform: uppercase;
     margin-bottom: 0.25rem;
-    letter-spacing: 0.05em;
 }
 
 /* Song Info - Vertical */
@@ -3652,22 +4296,30 @@ kbd {
     text-align: center;
 }
 
+/* Play runs green; while a tune plays the same button stops it, in red */
 .player-controls-horizontal .play-btn {
-    background: var(--c64-light-green);
-    border-color: var(--c64-light-green);
-    color: var(--c64-black);
+    background: var(--go-bg);
+    border-color: var(--c64-green);
+    color: var(--tint-green);
     font-weight: bold;
 }
 
-.player-controls-horizontal .play-btn:hover {
-    background: var(--tint-green);
-    border-color: var(--tint-green);
+.player-controls-horizontal .play-btn:not(:disabled):hover {
+    background: var(--c64-light-green);
+    border-color: var(--c64-light-green);
+    color: var(--c64-black);
 }
 
-/* Playing: the button now stops the tune */
 .player-controls-horizontal .play-btn.playing {
-    background: var(--tint-orange);
-    border-color: var(--tint-orange);
+    background: var(--stop-bg);
+    border-color: var(--tint-red);
+    color: var(--tint-red);
+}
+
+.player-controls-horizontal .play-btn.playing:not(:disabled):hover {
+    background: var(--tint-red);
+    border-color: var(--tint-red);
+    color: var(--c64-black);
 }
 
 .sid-player-body > .frame-counter {
@@ -3697,9 +4349,9 @@ kbd {
 }
 
 .sid-btn.active {
-    background: var(--c64-light-blue);
-    border-color: var(--c64-light-blue);
-    color: var(--c64-white);
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
     font-weight: bold;
 }
 
@@ -3733,9 +4385,9 @@ kbd {
 }
 
 .track-btn.active {
-    background: var(--c64-light-blue);
-    border-color: var(--c64-light-blue);
-    color: var(--c64-white);
+    background: var(--selected-bg);
+    border-color: var(--selected-bg);
+    color: var(--selected-ink);
     font-weight: bold;
 }
 
@@ -4056,11 +4708,93 @@ kbd {
 /* {CLR}-style control codes inside strings, shown as the C64's reversed
    quote-mode characters would stand out. Colour only: the overlay must keep
    every character exactly as wide as in the textarea underneath. */
-.token-control,
-.basic-code .control {
+.token-control {
     color: var(--ui-sunken);
     background: var(--tint-cyan);
     border-radius: 2px;
+}
+
+/* Teaching comments (emulator/comment-concepts.js). A heading and the
+   comments after it are a card; TRY, WATCH and NOTE are callouts in green,
+   yellow and purple. Colour, backgrounds and inset bars only: every
+   character must stay in the cell the textarea has it in. A card's row
+   reaches into the overlay's padding (equal negative margin and padding, so
+   the text does not move) to keep its bar clear of the first character. */
+.editor-highlight > .cc-line {
+    --cc: var(--tint-cyan);
+    margin-inline: -0.75rem;
+    padding-inline: 0.75rem;
+    background: color-mix(in srgb, var(--cc) 10%, transparent);
+    box-shadow: inset 3px 0 0 var(--cc);
+}
+
+.editor-highlight > .cc-try { --cc: var(--tint-green); }
+.editor-highlight > .cc-watch { --cc: var(--tint-yellow); }
+.editor-highlight > .cc-note { --cc: var(--tint-purple); }
+
+.editor-highlight > .cc-heading {
+    background: linear-gradient(90deg,
+        color-mix(in srgb, var(--cc) 28%, transparent),
+        color-mix(in srgb, var(--cc) 10%, transparent) 70%);
+}
+
+.editor-highlight > .cc-first {
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+
+.editor-highlight > .cc-last {
+    border-bottom-left-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+
+/* In a card the comment is prose to read, not code to skip. */
+.cc-line .token-comment {
+    color: color-mix(in srgb, var(--source-ink) 86%, var(--cc));
+    font-style: normal;
+}
+
+.cc-line .token-linenumber,
+.cc-line .token-keyword {
+    opacity: 0.5;
+}
+
+.cc-title {
+    color: var(--cc, var(--tint-cyan));
+    font-weight: bold;
+}
+
+.cc-mark {
+    opacity: 0.4;
+}
+
+.cc-tag-try,
+.cc-tag-watch,
+.cc-tag-note {
+    border-radius: 3px;
+    color: var(--source-paper);
+    font-style: normal;
+    font-weight: bold;
+}
+
+.cc-tag-try { background: var(--tint-green); }
+.cc-tag-watch { background: var(--tint-yellow); }
+.cc-tag-note { background: var(--tint-purple); }
+
+/* Addresses in a comment can be pointed at, like those in code. */
+.token-comment .cc-addr {
+    color: var(--syntax-number);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+}
+
+.token-comment .cc-value {
+    color: var(--syntax-number);
+}
+
+.token-comment .cc-code {
+    color: var(--syntax-keyword);
+    font-style: normal;
 }
 
 /* File menu in the editor toolbar */
@@ -4132,6 +4866,29 @@ kbd {
 .editor-menu-items button:focus-visible {
     background: var(--c64-light-blue);
     color: var(--c64-white);
+}
+
+/* The explain line: what the thing at the caret or under the pointer means.
+   Always two lines tall, so the code above does not jump as it changes. */
+.editor-explain {
+    min-height: calc(2 * 1.4em + 0.7rem);
+    padding: 0.35rem 0.75rem;
+    background: var(--ui-panel);
+    border-top: 1px solid var(--ui-line-soft);
+    color: var(--ui-text-muted);
+    font-family: system-ui, sans-serif;
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.explain-term {
+    color: var(--tint-yellow);
+    font-family: Consolas, Monaco, 'Courier New', monospace;
+    font-weight: bold;
+}
+
+.editor-explain.idle .explain-text {
+    color: var(--ui-text-faint);
 }
 
 /* Editor Status Bar */
@@ -4207,8 +4964,7 @@ canvas[tabindex]:focus-visible {
     outline-offset: 2px;
 }
 
-/* The C64 screen is the keyboard target on / and /asm, so make it obvious
-   when keystrokes are going to the emulated machine. */
+/* Make it obvious when keystrokes are going to the emulated machine. */
 #screen:focus-visible {
     outline: 2px solid var(--tint-yellow);
     outline-offset: 4px;

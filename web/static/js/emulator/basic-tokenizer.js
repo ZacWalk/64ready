@@ -386,8 +386,9 @@ export class BASICTokenizer {
     // @param {number} sourceLineNum - Source file line number
     // @returns {Uint8Array} Tokenized bytes
     //
-    tokenizeLine(content, sourceLineNum) {
+    tokenizeLine(content, _sourceLineNum) {
         const tokens = [];
+        const upper = content.toUpperCase();
         let i = 0;
         let inString = false;
         let inRem = false;
@@ -448,11 +449,10 @@ export class BASICTokenizer {
             }
 
             // BASIC keywords have no identifier boundaries: PRINT1 and FORI are valid.
-            const remaining = content.slice(i).toUpperCase();
             let matched = false;
 
             for (const keyword of SORTED_KEYWORDS) {
-                if (remaining.startsWith(keyword)) {
+                if (upper.startsWith(keyword, i)) {
                     const token = KEYWORD_MAP.get(keyword);
                     tokens.push(token);
                     i += keyword.length;
@@ -602,60 +602,91 @@ export class BASICTokenizer {
             if (strayChar) {
                 warn(`'${strayChar}' is not a C64 character`, line.indexOf(strayChar) + 1);
             }
-            for (const [code, body] of line.matchAll(/\{([^{}]*)\}/g)) {
-                if (!parseControlCode(body)) {
-                    warn(`Unknown control code ${code}`, line.indexOf(code) + 1);
+
+            // Scan code segments only: REM comments run to end-of-line and DATA
+            // values run to ':' without normal quote/paren/keyword syntax rules.
+            const content = line.slice(lineNumMatch[0].length);
+            const upperContent = content.toUpperCase();
+            let inString = false;
+            let inData = false;
+            let quoteCount = 0;
+            let lastQuoteIdx = -1;
+            let parenCount = 0;
+            let codeOnly = '';
+
+            for (let j = 0; j < content.length; j++) {
+                const ch = content[j];
+                if (ch === '"') {
+                    inString = !inString;
+                    if (!inData) {
+                        quoteCount++;
+                        lastQuoteIdx = j;
+                    }
+                    codeOnly += ch;
+                    continue;
                 }
+                if (inString) {
+                    if (ch === '{') {
+                        const close = content.indexOf('}', j);
+                        if (close > j && !parseControlCode(content.slice(j + 1, close))) {
+                            warn(`Unknown control code ${content.slice(j, close + 1)}`,
+                                lineNumMatch[0].length + j + 1);
+                        }
+                    }
+                    codeOnly += ' ';
+                    continue;
+                }
+                if (inData) {
+                    if (ch === ':') {
+                        inData = false;
+                        codeOnly += ':';
+                    }
+                    continue;
+                }
+                if (upperContent.startsWith('REM', j)) {
+                    break;
+                }
+                if (upperContent.startsWith('DATA', j)) {
+                    inData = true;
+                    j += 3;
+                    continue;
+                }
+                if (ch === '(') parenCount++;
+                else if (ch === ')') parenCount--;
+                codeOnly += ch;
             }
 
-            // Check for unmatched quotes
-            const content = line.slice(lineNumMatch[0].length);
-            let quoteCount = 0;
-            for (const ch of content) {
-                if (ch === '"') quoteCount++;
-            }
             if (quoteCount % 2 !== 0) {
                 this.errors.push({
                     line: i + 1,
-                    column: line.lastIndexOf('"') + 1,
+                    column: lineNumMatch[0].length + lastQuoteIdx + 1,
                     message: 'Unmatched quote',
                     type: 'warning'
                 });
             }
 
             // Check for empty GOTO/GOSUB targets
-            const gotoMatch = content.match(/\b(GOTO|GOSUB)\s*$/i);
+            const gotoMatch = codeOnly.match(/\b(GOTO|GOSUB)\s*$/i);
             if (gotoMatch) {
                 this.errors.push({
                     line: i + 1,
-                    column: lineNumMatch[0].length + content.indexOf(gotoMatch[1]) + 1,
+                    column: lineNumMatch[0].length + codeOnly.lastIndexOf(gotoMatch[1]) + 1,
                     message: `${gotoMatch[1].toUpperCase()} requires a line number`,
                     type: 'error'
                 });
             }
 
             // Check for invalid THEN usage
-            const thenMatch = content.match(/\bTHEN\s*$/i);
+            const thenMatch = codeOnly.match(/\bTHEN\s*$/i);
             if (thenMatch) {
                 this.errors.push({
                     line: i + 1,
-                    column: lineNumMatch[0].length + content.indexOf('THEN') + 1,
+                    column: lineNumMatch[0].length + codeOnly.toUpperCase().lastIndexOf('THEN') + 1,
                     message: 'THEN requires a statement or line number',
                     type: 'error'
                 });
             }
 
-            // Check for unmatched parentheses
-            let parenCount = 0;
-            let inString = false;
-            for (let j = 0; j < content.length; j++) {
-                const ch = content[j];
-                if (ch === '"') inString = !inString;
-                if (!inString) {
-                    if (ch === '(') parenCount++;
-                    if (ch === ')') parenCount--;
-                }
-            }
             if (parenCount !== 0) {
                 this.errors.push({
                     line: i + 1,
@@ -698,14 +729,6 @@ const BASIC_FUNCTIONS = new Set([
     'LEFT$', 'RIGHT$', 'MID$', 'TAB(', 'SPC(', 'FN'
 ]);
 
-// BASIC statements (keywords that start statements)
-const BASIC_STATEMENTS = new Set([
-    'END', 'FOR', 'NEXT', 'DATA', 'INPUT#', 'INPUT', 'DIM', 'READ', 'LET',
-    'GOTO', 'RUN', 'IF', 'RESTORE', 'GOSUB', 'RETURN', 'REM', 'STOP', 'ON',
-    'WAIT', 'LOAD', 'SAVE', 'VERIFY', 'DEF', 'POKE', 'PRINT#', 'PRINT',
-    'CONT', 'LIST', 'CLR', 'CMD', 'SYS', 'OPEN', 'CLOSE', 'GET', 'NEW', 'GO'
-]);
-
 // Operators (some are also tokens)
 const OPERATORS = new Set(['+', '-', '*', '/', '^', '=', '<', '>', 'AND', 'OR', 'NOT']);
 
@@ -740,6 +763,7 @@ export function highlightBasic(source) {
 //
 function highlightLine(line, lineNum) {
     const tokens = [];
+    const upper = line.toUpperCase();
     let i = 0;
 
     // Skip leading whitespace
@@ -826,12 +850,11 @@ function highlightLine(line, lineNum) {
             continue;
         }
 
-        // Try to match a keyword
-        const remaining = line.slice(i).toUpperCase();
+        // Try to match a keyword without slicing per character
         let matched = false;
 
         for (const keyword of SORTED_KEYWORDS) {
-            if (remaining.startsWith(keyword)) {
+            if (upper.startsWith(keyword, i)) {
                 // Determine token type
                 let type = TokenType.KEYWORD;
                 if (BASIC_FUNCTIONS.has(keyword)) {
@@ -859,7 +882,7 @@ function highlightLine(line, lineNum) {
         // Numbers
         if (/\d/.test(ch) || (ch === '.' && i + 1 < line.length && /\d/.test(line[i + 1]))) {
             let num = '';
-            while (i < line.length && /[\d.E+-]/.test(line[i].toUpperCase())) {
+            while (i < line.length && /[\d.E+-]/.test(upper[i])) {
                 // Handle scientific notation carefully
                 if ((line[i] === '+' || line[i] === '-') &&
                     num.length > 0 &&
@@ -877,8 +900,15 @@ function highlightLine(line, lineNum) {
         if (/[A-Za-z]/.test(ch)) {
             let variable = '';
             while (i < line.length && /[A-Za-z0-9]/.test(line[i])) {
-                if (variable && SORTED_KEYWORDS.some(keyword => line.slice(i).toUpperCase().startsWith(keyword))) {
-                    break;
+                if (variable) {
+                    let startsKeyword = false;
+                    for (let k = 0; k < SORTED_KEYWORDS.length; k++) {
+                        if (upper.startsWith(SORTED_KEYWORDS[k], i)) {
+                            startsKeyword = true;
+                            break;
+                        }
+                    }
+                    if (startsKeyword) break;
                 }
                 variable += line[i];
                 i++;

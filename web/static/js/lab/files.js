@@ -68,9 +68,30 @@ function fromBase64Url(text) {
     return Uint8Array.from(binary, ch => ch.charCodeAt(0));
 }
 
-async function transform(bytes, stream) {
-    const response = new Response(new Blob([bytes]).stream().pipeThrough(stream));
-    return new Uint8Array(await response.arrayBuffer());
+// Cap decompressed share links so a crafted #z=... URL cannot exhaust memory.
+export const SHARE_MAX_BYTES = 1024 * 1024;
+
+async function transform(bytes, stream, maxBytes = SHARE_MAX_BYTES) {
+    const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+            await reader.cancel();
+            throw new Error(`Shared program exceeds the ${maxBytes / 1024} KB limit.`);
+        }
+        chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return out;
 }
 
 //

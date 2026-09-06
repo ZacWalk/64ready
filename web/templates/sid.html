@@ -1,12 +1,11 @@
 {% extends "base.html" %}
 
 {% block title %}Online SID Player &amp; C64 Sound Chip Explorer | 64Ready{% endblock %}
-{% block description %}Play classic SID tunes in the browser and explore the MOS 6581/8580 sound chip. Voice, envelope, and filter visualization with a built-in SID music player.{% endblock %}
+{% block description %}Play classic SID tunes in the browser and explore the MOS 6581/8580 sound chip. Voice, envelope and filter visualisation with a built-in SID music player.{% endblock %}
 {% block heading %}Commodore 64 SID Sound Chip Player{% endblock %}
 
 {% block extra_head %}
-<script type="module" src="/static/js/emulator/sid-player.js"></script>
-<script type="importmap">
+<script type="importmap" nonce="{{ csp_nonce() }}">
     {
         "imports": {
             "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
@@ -142,13 +141,13 @@
             <div class="panel-body sid-player-body">
                 <!-- Song Selector -->
                 <div class="sid-selector-horizontal">
-                    <div class="selector-label">select a sid file</div>
+                    <div class="selector-label">Select a SID file</div>
                     <div class="sid-btn-grid">
-                        <button class="sid-btn active" data-url="/static/sid/Last_Ninja.sid">Last Ninja</button>
-                        <button class="sid-btn" data-url="/static/sid/Great_Giana_Sisters.sid">Giana Sisters</button>
-                        <button class="sid-btn" data-url="/static/sid/Cybernoid.sid">Cybernoid</button>
-                        <button class="sid-btn" data-url="/static/sid/Enjoy_the_silence.sid">Enjoy the Silence</button>
-                        <button class="sid-btn" data-url="/static/sid/Cant_stop.sid">Can't Stop</button>
+                        <button type="button" class="sid-btn active" aria-pressed="true" data-url="/static/sid/Last_Ninja.sid">Last Ninja</button>
+                        <button type="button" class="sid-btn" aria-pressed="false" data-url="/static/sid/Great_Giana_Sisters.sid">Giana Sisters</button>
+                        <button type="button" class="sid-btn" aria-pressed="false" data-url="/static/sid/Cybernoid.sid">Cybernoid</button>
+                        <button type="button" class="sid-btn" aria-pressed="false" data-url="/static/sid/Enjoy_the_silence.sid">Enjoy the Silence</button>
+                        <button type="button" class="sid-btn" aria-pressed="false" data-url="/static/sid/Cant_stop.sid">Can&rsquo;t Stop</button>
                     </div>
                 </div>
 
@@ -169,7 +168,7 @@
                 
                 <!-- Track Selector -->
                 <div class="track-section">
-                    <div class="selector-label">SELECT TRACK</div>
+                    <div class="selector-label">Select a track</div>
                     <div class="track-selector" id="track-selector">
                         <!-- Track buttons will be populated by JavaScript -->
                     </div>
@@ -177,8 +176,8 @@
                 
                 <!-- Player Controls -->
                 <div class="player-controls-horizontal">
-                    <button class="player-btn play-btn" id="btn-play" aria-pressed="false" disabled title="Play or stop the current track">▶ PLAY</button>
-                    <button class="player-btn" id="btn-restart" disabled title="Play the current track from the beginning">↺ RESTART</button>
+                    <button class="player-btn play-btn" id="btn-play" aria-pressed="false" disabled title="Play or stop the current track">▶ Play</button>
+                    <button class="player-btn" id="btn-restart" disabled title="Play the current track from the beginning">↺ Restart</button>
                 </div>
                 <p id="player-status" class="c64-status" role="status"></p>
                 <div class="frame-counter" id="frame-counter">Frame: 0 | 0:00</div>
@@ -192,650 +191,56 @@
     <header class="guide-heading sid-intro-row">
         <div class="sid-intro-text">
             <h2 id="sid-guide">The SID chip</h2>
-            <p>The MOS 6581 and 8580 Sound Interface Devices are synthesizers on a single chip.
+            <p>The MOS 6581 and 8580 Sound Interface Devices are synthesisers on a single chip.
                 Bob Yannes designed the original SID and later founded Ensoniq.</p>
         </div>
         <div id="sid-3d-container-mini"></div>
     </header>
     <div class="info-columns" data-reading="grid">
         <div class="info-column" data-reading="panel">
-            <h3>Three-Voice Architecture</h3>
-            <p>Each voice has its own oscillator, waveform selector, ADSR envelope, and can produce:</p>
+            <h3>Three-voice architecture</h3>
+            <p>Each voice has its own oscillator, waveform selector and ADSR envelope, and can produce:</p>
             <ul>
                 <li><strong>Triangle:</strong> Soft, mellow tone for flutes and bass</li>
                 <li><strong>Sawtooth:</strong> Bright, buzzy harmonics for strings</li>
                 <li><strong>Pulse:</strong> Variable duty cycle, most versatile</li>
-                <li><strong>Noise:</strong> Pseudo-random for percussion/effects</li>
+                <li><strong>Noise:</strong> Pseudo-random, for percussion and effects</li>
             </ul>
         </div>
         
         <div class="info-column" data-reading="panel">
-            <h3>ADSR Envelope</h3>
+            <h3>ADSR envelope</h3>
             <p>Each voice has a dedicated envelope generator:</p>
             <ul>
-                <li><strong>Attack:</strong> Rise time (2ms - 8 seconds)</li>
-                <li><strong>Decay:</strong> Fall to sustain (6ms - 24 seconds)</li>
+                <li><strong>Attack:</strong> Rise time (2 ms to 8 s)</li>
+                <li><strong>Decay:</strong> Fall to sustain (6 ms to 24 s)</li>
                 <li><strong>Sustain:</strong> Held level (16 levels)</li>
-                <li><strong>Release:</strong> Fade out (6ms - 24 seconds)</li>
+                <li><strong>Release:</strong> Fade out (6 ms to 24 s)</li>
             </ul>
         </div>
         
         <div class="info-column" data-reading="panel">
-            <h3>Programmable Filter</h3>
-            <p>Multi-mode resonant filter applicable to any voice combination:</p>
+            <h3>Programmable filter</h3>
+            <p>A multi-mode resonant filter for any combination of voices:</p>
             <ul>
-                <li><strong>Low-Pass:</strong> Warm, muffled tones</li>
-                <li><strong>High-Pass:</strong> Thin, bright tones</li>
-                <li><strong>Band-Pass:</strong> Vocal, nasal tones</li>
-                <li><strong>Notch:</strong> HP+LP combined</li>
+                <li><strong>Low-pass:</strong> Warm, muffled tones</li>
+                <li><strong>High-pass:</strong> Thin, bright tones</li>
+                <li><strong>Band-pass:</strong> Vocal, nasal tones</li>
+                <li><strong>Notch:</strong> High-pass and low-pass combined</li>
             </ul>
         </div>
         
         <div class="info-column" data-reading="panel">
-            <h3>Chip Versions</h3>
-            <p><strong>MOS 6581</strong> (1982-1986): Original chip, 12V, darker filter sound. Used in "breadbin" C64s.</p>
-            <p><strong>MOS 8580</strong> (1986-1994): Revised design, 9V, cleaner filter. Used in C64C and C128.</p>
+            <h3>Chip versions</h3>
+            <p><strong>MOS 6581</strong> (1982–1986): The original chip, 12 V, with a darker filter sound. Used in &ldquo;breadbin&rdquo; C64s.</p>
+            <p><strong>MOS 8580</strong> (1986–1994): A revised design, 9 V, with a cleaner filter. Used in the C64C and C128.</p>
         </div>
     </div>
 </section>
 
-<script>
-(function() {
-    'use strict';
-    
-    let player = null;
-    let animationId = null;
-    let isPlaying = false;
-    let isLoading = false;
-    let isStarting = false;
-    let hasTune = false;
-    let playRequest = 0;
-    const playerStatus = document.getElementById('player-status');
+{% endblock %}
 
-    const PLAY_LABEL = '\u25b6 PLAY';
-    const STOP_LABEL = '\u25a0 STOP';
-
-    const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-
-    //
-    // The musical note nearest a frequency register value. The oscillator
-    // adds the register to a 24-bit accumulator every cycle, so it completes
-    // reg * clock / 2^24 cycles per second.
-    //
-    function noteFor(freqRegister, clock) {
-        if (!freqRegister) return null;
-        const hertz = freqRegister * clock / 16777216;
-        const midi = Math.round(12 * Math.log2(hertz / 440) + 69);
-        if (midi < 0) return null;
-        return { name: NOTE_NAMES[midi % 12] + (Math.floor(midi / 12) - 1), hertz };
-    }
-
-    function canvasContext(id) {
-        const canvas = document.getElementById(id);
-        return canvas && canvas.getContext ? canvas.getContext('2d') : null;
-    }
-
-    //
-    // Sketch two cycles of a voice's waveform, as tall as its envelope, so
-    // pulse width and the ADSR are visible as shapes rather than numbers.
-    //
-    function drawVoiceShape(index, voice) {
-        const context = canvasContext(`shape-${index}`);
-        if (!context) return;
-        const { width, height } = context.canvas;
-        context.clearRect(0, 0, width, height);
-        context.strokeStyle = voice.gate ? '#9ad284' : '#6c6c6c';
-        context.lineWidth = 2;
-        context.beginPath();
-        const amplitude = (voice.envelope / 255) * (height / 2 - 3);
-        const mid = height / 2;
-        const duty = voice.pulseWidth / 4096;
-        for (let x = 0; x <= width; x++) {
-            const phase = (x / width * 2) % 1;
-            let level = 0;
-            if (voice.waveform.includes('NOI')) {
-                level = Math.sin(x * 12.9898) * 43758.5453 % 1;
-            } else if (voice.waveform.includes('PUL')) {
-                level = phase < duty ? 1 : -1;
-            } else if (voice.waveform.includes('SAW')) {
-                level = phase * 2 - 1;
-            } else if (voice.waveform.includes('TRI')) {
-                level = phase < 0.5 ? phase * 4 - 1 : 3 - phase * 4;
-            }
-            const y = mid - level * amplitude;
-            if (x === 0) context.moveTo(x, y);
-            else context.lineTo(x, y);
-        }
-        context.stroke();
-    }
-
-    const scopeSamples = new Float32Array(2048);
-
-    //
-    // Draw the SID's output, triggered on a rising zero crossing so that
-    // a steady note stands still on the screen.
-    //
-    function drawScope() {
-        const context = canvasContext('sid-scope');
-        if (!context) return;
-        const { width, height } = context.canvas;
-        context.clearRect(0, 0, width, height);
-        context.strokeStyle = '#444444';
-        context.beginPath();
-        context.moveTo(0, height / 2);
-        context.lineTo(width, height / 2);
-        context.stroke();
-
-        const analyser = player && player.getAnalyser ? player.getAnalyser() : null;
-        if (!analyser || !isPlaying) return;
-        analyser.getFloatTimeDomainData(scopeSamples);
-        let start = 0;
-        for (let i = 1; i < scopeSamples.length / 2; i++) {
-            if (scopeSamples[i - 1] < 0 && scopeSamples[i] >= 0) {
-                start = i;
-                break;
-            }
-        }
-        const visible = Math.min(1024, scopeSamples.length - start);
-        context.strokeStyle = '#70a4b2';
-        context.lineWidth = 2;
-        context.beginPath();
-        for (let x = 0; x < width; x++) {
-            const sample = scopeSamples[start + Math.floor(x / width * visible)];
-            const y = height / 2 - sample * (height / 2 - 4) * 2.5;
-            if (x === 0) context.moveTo(x, y);
-            else context.lineTo(x, y);
-        }
-        context.stroke();
-    }
-
-    // Mute and solo are listening aids: the voices keep running in the SID.
-    const mix = { muted: [false, false, false], solo: null };
-
-    function applyMix() {
-        for (let v = 0; v < 3; v++) {
-            const silent = mix.solo !== null ? v !== mix.solo : mix.muted[v];
-            if (player && player.setVoiceMuted) player.setVoiceMuted(v, silent);
-            const panel = document.getElementById(`voice-${v}`);
-            if (panel) panel.classList.toggle('silenced', silent);
-        }
-        const visualizer = document.getElementById('voice-visualizer');
-        if (!visualizer || !visualizer.querySelectorAll) return;
-        visualizer.querySelectorAll('.voice-mute').forEach(button => {
-            button.setAttribute('aria-pressed', String(mix.muted[Number(button.dataset.voice)]));
-        });
-        visualizer.querySelectorAll('.voice-solo').forEach(button => {
-            button.setAttribute('aria-pressed', String(mix.solo === Number(button.dataset.voice)));
-        });
-    }
-
-    function onMixClick(event) {
-        const button = event.target.closest && event.target.closest('.voice-mute, .voice-solo');
-        if (!button) return;
-        const voice = Number(button.dataset.voice);
-        if (button.classList.contains('voice-solo')) {
-            mix.solo = mix.solo === voice ? null : voice;
-        } else {
-            mix.muted[voice] = !mix.muted[voice];
-        }
-        applyMix();
-    }
-
-    // Reflect playback state on the single play/stop button.
-    function setPlayButton(playing) {
-        const btn = document.getElementById('btn-play');
-        btn.textContent = playing ? STOP_LABEL : PLAY_LABEL;
-        btn.classList.toggle('playing', playing);
-        btn.setAttribute('aria-pressed', String(playing));
-    }
-
-    function updateControls() {
-        const busy = isLoading || isStarting;
-        document.getElementById('btn-play').disabled = isLoading || !hasTune;
-        document.getElementById('btn-restart').disabled = busy || !hasTune;
-        document.querySelectorAll('.sid-btn, .track-btn').forEach(button => {
-            button.disabled = busy;
-        });
-    }
-
-    function stopPlayback() {
-        playRequest++;
-        player.stop();
-        isPlaying = false;
-        isStarting = false;
-        setPlayButton(false);
-        if (animationId !== null) {
-            cancelAnimationFrame(animationId);
-            animationId = null;
-        }
-        updateControls();
-    }
-    
-    // Register names for display (all 29 SID registers: $D400-$D41C)
-    const registerNames = [
-        'FQ1L', 'FQ1H', 'PW1L', 'PW1H', 'CTL1', 'AD1', 'SR1',  // Voice 1: $D400-$D406
-        'FQ2L', 'FQ2H', 'PW2L', 'PW2H', 'CTL2', 'AD2', 'SR2',  // Voice 2: $D407-$D40D
-        'FQ3L', 'FQ3H', 'PW3L', 'PW3H', 'CTL3', 'AD3', 'SR3',  // Voice 3: $D40E-$D414
-        'FCLO', 'FCHI', 'RESF', 'MVOL',                        // Filter: $D415-$D418
-        'POTX', 'POTY', 'OSC3', 'ENV3'                         // Read-only: $D419-$D41C
-    ];
-    
-    // Create register grid
-    function initRegisterGrid() {
-        const grid = document.getElementById('register-grid');
-        if (!grid) return;
-        
-        grid.innerHTML = '';
-        for (let i = 0; i < registerNames.length; i++) {
-            const cell = document.createElement('div');
-            cell.className = 'register-cell';
-            // Mark read-only registers (last 4)
-            if (i >= 25) cell.classList.add('read-only');
-            cell.id = `reg-${i}`;
-            cell.innerHTML = `
-                <span class="reg-name">${registerNames[i]}</span>
-                <span class="reg-value">00</span>
-            `;
-            grid.appendChild(cell);
-        }
-    }
-    
-    // Update visualization
-    function updateVisualization() {
-        if (!player) return;
-        
-        const state = player.getState();
-        if (!state) return;
-        
-        // Update song info
-        if (state.name) {
-            const titleEl = document.getElementById('song-title');
-            const authorEl = document.getElementById('song-author');
-            const releasedEl = document.getElementById('song-released');
-            const trackInfoEl = document.getElementById('track-info');
-            if (titleEl) titleEl.textContent = state.name;
-            if (authorEl) authorEl.textContent = state.author;
-            if (releasedEl) releasedEl.textContent = state.released;
-            if (trackInfoEl) trackInfoEl.textContent = `Track ${state.currentSong}/${state.totalSongs}`;
-        }
-        
-        // Update frame counter
-        const minutes = Math.floor(state.elapsedTime / 60);
-        const seconds = Math.floor(state.elapsedTime % 60);
-        const timeStr = `${minutes}:${seconds.toString().padStart(2, '0')}`;
-        const frameCounterEl = document.getElementById('frame-counter');
-        if (frameCounterEl) {
-            let status = '';
-            if (player.audioContext) {
-                status = player.audioContext.state === 'running' ? ' [Audio]' : ' [Visual Only]';
-            }
-            frameCounterEl.textContent = `Frame: ${state.frameCount} | ${timeStr}${status}`;
-        }
-        
-        // Update voices
-        if (state.voices) {
-            for (let v = 0; v < 3; v++) {
-                const voice = state.voices[v];
-                if (!voice) continue;
-            
-            // Waveform
-            const waveEl = document.getElementById(`wave-${v}`);
-            if (waveEl) waveEl.textContent = voice.waveform;
-            
-            // Frequency (16-bit, show as percentage)
-            const freqPct = (voice.freq / 65535) * 100;
-            const freqEl = document.getElementById(`freq-${v}`);
-            const freqValEl = document.getElementById(`freq-val-${v}`);
-            if (freqEl) freqEl.style.width = `${freqPct}%`;
-            if (freqValEl) freqValEl.textContent = voice.freq;
-
-            const noteEl = document.getElementById(`note-${v}`);
-            if (noteEl) {
-                const note = noteFor(voice.freq, state.clockFrequency || 985248);
-                noteEl.textContent = note ? note.name : '\u2014';
-                noteEl.title = note ? `${note.hertz.toFixed(1)} Hz` : 'Silent: frequency 0';
-            }
-            
-            // Envelope (0-255)
-            const envPct = (voice.envelope / 255) * 100;
-            const envEl = document.getElementById(`env-${v}`);
-            const envValEl = document.getElementById(`env-val-${v}`);
-            if (envEl) envEl.style.width = `${envPct}%`;
-            if (envValEl) envValEl.textContent = voice.envelope;
-            
-            // ADSR values
-            const attackEl = document.getElementById(`attack-${v}`);
-            const decayEl = document.getElementById(`decay-${v}`);
-            const sustainEl = document.getElementById(`sustain-${v}`);
-            const releaseEl = document.getElementById(`release-${v}`);
-            if (attackEl) attackEl.textContent = voice.attack;
-            if (decayEl) decayEl.textContent = voice.decay;
-            if (sustainEl) sustainEl.textContent = voice.sustain;
-            if (releaseEl) releaseEl.textContent = voice.release;
-            
-            // Gate indicator
-            const gateEl = document.getElementById(`gate-${v}`);
-            if (gateEl) {
-                if (voice.gate) {
-                    gateEl.classList.add('active');
-                } else {
-                    gateEl.classList.remove('active');
-                }
-            }
-            drawVoiceShape(v, voice);
-        }
-        }
-        drawScope();
-        
-        // Update filter
-        const filter = state.filter;
-        if (filter) {
-            // Cutoff (11-bit, 0-2047)
-            const cutoffPct = (filter.cutoff / 2047) * 100;
-            const cutoffMeter = document.getElementById('cutoff-meter');
-            const cutoffVal = document.getElementById('cutoff-val');
-            if (cutoffMeter) cutoffMeter.style.width = `${cutoffPct}%`;
-            if (cutoffVal) cutoffVal.textContent = filter.cutoff;
-            
-            // Resonance (4-bit, 0-15)
-            const resPct = (filter.resonance / 15) * 100;
-            const resMeter = document.getElementById('res-meter');
-            const resVal = document.getElementById('res-val');
-            if (resMeter) resMeter.style.width = `${resPct}%`;
-            if (resVal) resVal.textContent = filter.resonance;
-            
-            // Filter modes
-            const filterLp = document.getElementById('filter-lp');
-            const filterBp = document.getElementById('filter-bp');
-            const filterHp = document.getElementById('filter-hp');
-            if (filterLp) filterLp.classList.toggle('active', filter.lowPass);
-            if (filterBp) filterBp.classList.toggle('active', filter.bandPass);
-            if (filterHp) filterHp.classList.toggle('active', filter.highPass);
-            
-            // Filter voice routing
-            const fltV1 = document.getElementById('flt-v1');
-            const fltV2 = document.getElementById('flt-v2');
-            const fltV3 = document.getElementById('flt-v3');
-            if (fltV1 && filter.voices) fltV1.classList.toggle('active', filter.voices[0]);
-            if (fltV2 && filter.voices) fltV2.classList.toggle('active', filter.voices[1]);
-            if (fltV3 && filter.voices) fltV3.classList.toggle('active', filter.voices[2]);
-            
-            // Volume
-            for (let i = 0; i < 15; i++) {
-                const bar = document.getElementById(`vol-${i}`);
-                if (bar) {
-                    bar.classList.toggle('active', i < filter.volume);
-                }
-            }
-        }
-        
-        // Update registers (show all 29 SID registers)
-        const regs = state.registers;
-        if (regs) {
-            const numRegs = Math.min(regs.length, registerNames.length);
-            for (let i = 0; i < numRegs; i++) {
-                const cell = document.getElementById(`reg-${i}`);
-                if (cell) {
-                    const valEl = cell.querySelector('.reg-value');
-                    if (valEl && regs[i] !== undefined) {
-                        const newVal = regs[i].toString(16).padStart(2, '0').toUpperCase();
-                        if (valEl.textContent !== newVal) {
-                            valEl.textContent = newVal;
-                            cell.classList.add('updated');
-                            setTimeout(() => cell.classList.remove('updated'), 100);
-                        }
-                    }
-                }
-            }
-        }
-        
-        if (isPlaying) {
-            // If audio is not generating frames (suspended AudioContext), run visualization frames
-            // This ensures registers update even when browser blocks audio autoplay
-            if (player.audioContext && player.audioContext.state === 'suspended' && player.runVisualizationFrame) {
-                // console.log('Running visualization fallback (audio suspended)');
-                player.runVisualizationFrame();
-            }
-            animationId = requestAnimationFrame(updateVisualization);
-        }
-    }
-    
-    // Update track selector buttons
-    function updateTrackSelector() {
-        const container = document.getElementById('track-selector');
-        if (!container || !player) return;
-        
-        const state = player.getState();
-        container.innerHTML = '';
-        
-        for (let i = 1; i <= state.totalSongs; i++) {
-            const btn = document.createElement('button');
-            btn.className = 'track-btn' + (i === state.currentSong ? ' active' : '');
-            btn.textContent = i;
-            btn.title = `Track ${i}`;
-            btn.setAttribute('aria-pressed', String(i === state.currentSong));
-            btn.addEventListener('click', () => selectTrack(i));
-            container.appendChild(btn);
-        }
-    }
-    
-    // Select a specific track
-    async function selectTrack(trackNum, playAfterChange = isPlaying) {
-        if (!player || !hasTune || isLoading || isStarting) return;
-        try {
-            player.changeTrack(trackNum - 1);  // 0-based; successful changes leave playback stopped.
-            stopPlayback();
-            updateTrackSelector();
-            playerStatus.textContent = '';
-            updateVisualization();
-            if (playAfterChange) await togglePlay();
-        } catch (error) {
-            console.error('Track change failed:', error);
-            playerStatus.textContent = 'The track could not be changed. Try another track.';
-        }
-    }
-    
-    // Load a SID file by URL, or from the bytes of a file the visitor chose
-    async function loadSong(url, buffer = null) {
-        if (isLoading || isStarting) return false;
-        isLoading = true;
-        hasTune = false;
-        playerStatus.textContent = 'Loading SID file...';
-        updateControls();
-        // Stop current playback and clean up audio state
-        if (isPlaying) {
-            stopPlayback();
-        }
-        
-        try {
-            if (buffer) {
-                player.loadData(buffer);
-            } else {
-                await player.load(url);
-            }
-            hasTune = true;
-            
-            // Reset frame counter display
-            const frameCounterEl = document.getElementById('frame-counter');
-            if (frameCounterEl) frameCounterEl.textContent = 'Frame: 0 | 0:00';
-            
-            // Update display
-            const state = player.getState();
-            document.getElementById('song-title').textContent = state.name || 'Unknown';
-            document.getElementById('song-author').textContent = state.author || 'Unknown';
-            document.getElementById('song-released').textContent = state.released || '';
-            
-            // Update track selector
-            updateTrackSelector();
-            playerStatus.textContent = '';
-            updateVisualization();
-            return true;
-        } catch (e) {
-            console.error('Failed to load SID file:', e);
-            document.getElementById('song-title').textContent = 'Load Error';
-            document.getElementById('song-author').textContent = '';
-            document.getElementById('song-released').textContent = '';
-            document.getElementById('track-selector').replaceChildren();
-            playerStatus.textContent = 'The SID file could not be loaded. Select a song to try again.';
-            return false;
-        } finally {
-            isLoading = false;
-            updateControls();
-        }
-    }
-    
-    // Handle SID button click
-    async function onSidButtonClick(event) {
-        const btn = event.target;
-        if (!btn.classList.contains('sid-btn')) return;
-        if (isLoading || isStarting) return;
-        
-        // Update active state
-        document.querySelectorAll('.sid-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        
-        // Load the SID and auto-play
-        const loaded = await loadSong(btn.dataset.url);
-        
-        // Auto-play after loading
-        if (loaded && !isPlaying) {
-            await togglePlay();
-        }
-    }
-    
-    // Initialize player
-    async function initPlayer() {
-        // sid-player.js is a deferred module, so window.SIDPlayer is set by the
-        // time DOMContentLoaded fires.
-        if (typeof SIDPlayer === 'undefined') {
-            console.error('SIDPlayer not available; check that sid-player.js loaded.');
-            playerStatus.textContent = 'The SID player could not load. Reload the page to try again.';
-            return;
-        }
-        
-        try {
-            player = new SIDPlayer();
-            
-            // Load the first (active) SID button
-            const activeBtn = document.querySelector('.sid-btn.active');
-            if (activeBtn) {
-                await loadSong(activeBtn.dataset.url);
-            }
-        } catch (e) {
-            console.error('Failed to initialize SIDPlayer:', e);
-            playerStatus.textContent = 'The SID player could not start. Reload the page to try again.';
-        }
-    }
-    
-    // Play button handler
-    async function togglePlay() {
-        if (!player || !hasTune || isLoading) return;
-
-        if (isPlaying || isStarting) {
-            stopPlayback();
-            playerStatus.textContent = '';
-        } else {
-            const request = ++playRequest;
-            isStarting = true;
-            setPlayButton(true);
-            updateControls();
-            playerStatus.textContent = 'Starting audio...';
-            
-            try {
-                await player.play();
-                if (request !== playRequest) return;
-                isPlaying = true;
-                playerStatus.textContent = '';
-                updateVisualization();
-            } catch (e) {
-                if (request !== playRequest) return;
-                stopPlayback();
-                if (e.name === 'AbortError') {
-                    playerStatus.textContent = '';
-                    return;
-                }
-                console.error('Playback failed:', e);
-                playerStatus.textContent = 'Playback could not start. Check your audio device and try again.';
-            } finally {
-                if (request === playRequest) {
-                    isStarting = false;
-                    updateControls();
-                }
-            }
-        }
-    }
-    
-    // Restart current track from the beginning, playing it if it was stopped
-    async function restartTrack() {
-        if (!player || !hasTune || isLoading || isStarting) return;
-        const state = player.getState();
-        await selectTrack(state.currentSong, true);
-    }
-
-    // Play a .sid the visitor chose or dropped. It is read here in the
-    // browser; nothing is uploaded.
-    async function playFile(file) {
-        if (!file || !player || isLoading || isStarting) return;
-        if (!file.name.toLowerCase().endsWith('.sid')) {
-            playerStatus.textContent = `${file.name} is not a .sid file.`;
-            return;
-        }
-        document.querySelectorAll('.sid-btn').forEach(b => b.classList.remove('active'));
-        const loaded = await loadSong(null, await file.arrayBuffer());
-        if (loaded && !isPlaying) await togglePlay();
-    }
-    
-    // Initialize when player module is ready
-    function onPlayerReady() {
-        initRegisterGrid();
-        initPlayer();
-        
-        document.getElementById('btn-play').addEventListener('click', togglePlay);
-        document.getElementById('btn-restart').addEventListener('click', restartTrack);
-        
-        // Set up SID button clicks
-        document.querySelector('.sid-selector-horizontal').addEventListener('click', onSidButtonClick);
-
-        document.getElementById('voice-visualizer').addEventListener('click', onMixClick);
-
-        const fileInput = document.getElementById('sid-file');
-        // A hidden input cannot take focus, so a real button opens it.
-        document.getElementById('sid-file-btn').addEventListener('click', () => fileInput.click());
-        fileInput.addEventListener('change', () => {
-            const file = fileInput.files && fileInput.files[0];
-            fileInput.value = '';
-            playFile(file);
-        });
-        const dropZone = document.getElementById('sid-upload');
-        dropZone.addEventListener('dragover', event => {
-            event.preventDefault();
-            dropZone.classList.add('drag-over');
-        });
-        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
-        dropZone.addEventListener('drop', event => {
-            event.preventDefault();
-            dropZone.classList.remove('drag-over');
-            playFile(event.dataTransfer.files[0]);
-        });
-    }
-    
-    document.addEventListener('DOMContentLoaded', onPlayerReady);
-})();
-</script>
-
-<!-- 3D SID Chip Script -->
-<script type="module">
-    import { initChip3DScene, C64_CHIPS } from '/static/js/chip3d.js';
-    
-    const container = document.getElementById('sid-3d-container-mini');
-    if (container) {
-        // Initialize 3D SID chip using the shared module
-        initChip3DScene(container, {
-            textureOptions: C64_CHIPS.SID_6581.textureOptions,
-            chipOptions: C64_CHIPS.SID_6581.chipOptions,
-            autoRotate: true,
-            autoRotateSpeed: 1.0
-        });
-    }
-</script>
+{% block extra_scripts %}
+<script type="module" src="{{ url_for('static', filename='js/sid-page.js', v=ASSET_VERSION) }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/sid-chip3d.js', v=ASSET_VERSION) }}"></script>
 {% endblock %}

@@ -31,6 +31,81 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 // The only brand mark we ship artwork for; other brands render as text.
 const LOGO_IMAGE = '/static/mos.png';
 
+// Create a single offscreen WebGLRenderer that multiple chip scenes and
+// renderChipToImage() calls can share, keeping a page with 9+ chips down to
+// one WebGL context instead of hitting browser context limits (8-16).
+export function createSharedChipRenderer() {
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setClearColor(0x000000, 0);
+    return renderer;
+}
+
+// Shared immutable pin part geometries built once across all chips (7 draw
+// calls via InstancedMesh per chip instead of 6 geometries * 40+ pins).
+let sharedPinGeometries = null;
+
+function getSharedPinGeometries() {
+    if (sharedPinGeometries) return sharedPinGeometries;
+
+    const pinWidthWide = 0.05;
+    const pinWidthNarrow = 0.02;
+    const pinThickness = 0.015;
+    const horizLength = 0.05;
+    const bendRadius = 0.025;
+    const vertWideHeight = 0.03;
+    const taperHeight = 0.05;
+    const lowerHeight = 0.14;
+    const tipHeight = 0.03;
+
+    const horizGeo = new THREE.BoxGeometry(pinWidthWide, pinThickness, horizLength);
+
+    const arcShape = new THREE.Shape();
+    const innerRadius = bendRadius - pinThickness / 2;
+    const outerRadius = bendRadius + pinThickness / 2;
+    arcShape.moveTo(0, innerRadius);
+    arcShape.absarc(0, 0, innerRadius, Math.PI / 2, 0, true);
+    arcShape.lineTo(outerRadius, 0);
+    arcShape.absarc(0, 0, outerRadius, 0, Math.PI / 2, false);
+    arcShape.closePath();
+
+    // Match Three.js default 'XYZ' Euler order (Ry * Rz): apply Z rotation before Y.
+    const arcPosGeo = new THREE.ExtrudeGeometry(arcShape, { depth: pinWidthWide, bevelEnabled: false });
+    arcPosGeo.translate(0, 0, -pinWidthWide / 2);
+    arcPosGeo.rotateZ(Math.PI / 2);
+    arcPosGeo.rotateY(Math.PI / 2);
+
+    const arcNegGeo = new THREE.ExtrudeGeometry(arcShape, { depth: pinWidthWide, bevelEnabled: false });
+    arcNegGeo.translate(0, 0, -pinWidthWide / 2);
+    arcNegGeo.rotateY(Math.PI / 2);
+
+    const vertWideGeo = new THREE.BoxGeometry(pinWidthWide, vertWideHeight, pinThickness);
+
+    const taperShape = new THREE.Shape();
+    taperShape.moveTo(-pinWidthWide / 2, 0);
+    taperShape.lineTo(pinWidthWide / 2, 0);
+    taperShape.lineTo(pinWidthNarrow / 2, -taperHeight);
+    taperShape.lineTo(-pinWidthNarrow / 2, -taperHeight);
+    taperShape.closePath();
+    const taperGeo = new THREE.ExtrudeGeometry(taperShape, { depth: pinThickness, bevelEnabled: false });
+    taperGeo.translate(0, 0, -pinThickness / 2);
+
+    const lowerGeo = new THREE.BoxGeometry(pinWidthNarrow, lowerHeight, pinThickness);
+
+    const tipShape = new THREE.Shape();
+    tipShape.moveTo(-pinWidthNarrow / 2, 0);
+    tipShape.lineTo(pinWidthNarrow / 2, 0);
+    tipShape.lineTo(0, -tipHeight);
+    tipShape.closePath();
+    const tipGeo = new THREE.ExtrudeGeometry(tipShape, { depth: pinThickness, bevelEnabled: false });
+    tipGeo.translate(0, 0, -pinThickness / 2);
+
+    sharedPinGeometries = { horizGeo, arcPosGeo, arcNegGeo, vertWideGeo, taperGeo, lowerGeo, tipGeo };
+    for (const geo of Object.values(sharedPinGeometries)) {
+        geo.userData.shared = true;
+    }
+    return sharedPinGeometries;
+}
+
 //
 // Create a chip label texture with MOS/CSG logo and text
 // @param {Object} options - Texture options
@@ -124,109 +199,7 @@ export function createChipTexture(options = {}, onChange = null) {
 }
 
 //
-// Create a single realistic DIP pin
-// @param {THREE.Material} pinMaterial - Material for the pin
-// @param {number} side - Side multiplier (1 for right, -1 for left)
-// @returns {THREE.Group} Pin group
-//
-function createPin(pinMaterial, side) {
-    const pinGroup = new THREE.Group();
-
-    // Pin dimensions
-    const pinWidthWide = 0.05;   // Wide at chip body
-    const pinWidthNarrow = 0.02; // Narrow below chip
-    const pinThickness = 0.015;  // Thin
-    const zDir = side > 0 ? 1 : -1; // Direction outward from chip
-
-    // Horizontal section (comes out of chip side - WIDE and FLAT)
-    const horizLength = 0.05;
-    const horizGeo = new THREE.BoxGeometry(pinWidthWide, pinThickness, horizLength);
-    const horiz = new THREE.Mesh(horizGeo, pinMaterial);
-    horiz.position.z = zDir * horizLength / 2;
-    pinGroup.add(horiz);
-
-    // Bend section - smooth wide/flat curve using extruded arc shape
-    const bendRadius = 0.025;
-
-    // Create a 2D arc shape (quarter circle profile)
-    const arcShape = new THREE.Shape();
-    const innerRadius = bendRadius - pinThickness / 2;
-    const outerRadius = bendRadius + pinThickness / 2;
-
-    // Start at horizontal end (inner edge)
-    arcShape.moveTo(0, innerRadius);
-    // Arc to vertical (inner edge)
-    arcShape.absarc(0, 0, innerRadius, Math.PI / 2, 0, true);
-    // Line to outer edge
-    arcShape.lineTo(outerRadius, 0);
-    // Arc back (outer edge)
-    arcShape.absarc(0, 0, outerRadius, 0, Math.PI / 2, false);
-    // Close
-    arcShape.closePath();
-
-    // Extrude the arc shape with the pin width
-    const arcExtrudeSettings = { depth: pinWidthWide, bevelEnabled: false };
-    const arcGeo = new THREE.ExtrudeGeometry(arcShape, arcExtrudeSettings);
-
-    // Position and rotate the bend
-    const bendMesh = new THREE.Mesh(arcGeo, pinMaterial);
-    // Center the extrusion
-    bendMesh.geometry.translate(0, 0, -pinWidthWide / 2);
-    // Rotate to correct orientation
-    bendMesh.rotation.y = Math.PI / 2;
-    bendMesh.rotation.z = zDir > 0 ? Math.PI / 2 : Math.PI * 2;
-    bendMesh.position.set(0, zDir > 0 ? -zDir * horizLength / 2 : -horizLength / 2, zDir * horizLength);
-    pinGroup.add(bendMesh);
-
-    // Short vertical section after bend (still WIDE)
-    const vertWideHeight = 0.03;
-    const vertWideGeo = new THREE.BoxGeometry(pinWidthWide, vertWideHeight, pinThickness);
-    const vertWide = new THREE.Mesh(vertWideGeo, pinMaterial);
-    vertWide.position.set(0, -bendRadius - vertWideHeight / 2, zDir * (horizLength + bendRadius));
-    pinGroup.add(vertWide);
-
-    // Taper section (wide to narrow transition)
-    const taperHeight = 0.05;
-    const taperShape = new THREE.Shape();
-    taperShape.moveTo(-pinWidthWide / 2, 0);
-    taperShape.lineTo(pinWidthWide / 2, 0);
-    taperShape.lineTo(pinWidthNarrow / 2, -taperHeight);
-    taperShape.lineTo(-pinWidthNarrow / 2, -taperHeight);
-    taperShape.closePath();
-
-    const extrudeSettings = { depth: pinThickness, bevelEnabled: false };
-    const taperGeo = new THREE.ExtrudeGeometry(taperShape, extrudeSettings);
-    taperGeo.translate(0, 0, -pinThickness / 2);
-    const taper = new THREE.Mesh(taperGeo, pinMaterial);
-    taper.position.set(0, -bendRadius - vertWideHeight, zDir * (horizLength + bendRadius));
-    pinGroup.add(taper);
-
-    // Lower straight section (NARROW)
-    const lowerHeight = 0.14;
-    const lowerGeo = new THREE.BoxGeometry(pinWidthNarrow, lowerHeight, pinThickness);
-    const lower = new THREE.Mesh(lowerGeo, pinMaterial);
-    lower.position.set(0, -bendRadius - vertWideHeight - taperHeight - lowerHeight / 2, zDir * (horizLength + bendRadius));
-    pinGroup.add(lower);
-
-    // Pointed tip
-    const tipHeight = 0.03;
-    const tipShape = new THREE.Shape();
-    tipShape.moveTo(-pinWidthNarrow / 2, 0);
-    tipShape.lineTo(pinWidthNarrow / 2, 0);
-    tipShape.lineTo(0, -tipHeight);
-    tipShape.closePath();
-
-    const tipGeo = new THREE.ExtrudeGeometry(tipShape, extrudeSettings);
-    tipGeo.translate(0, 0, -pinThickness / 2);
-    const tip = new THREE.Mesh(tipGeo, pinMaterial);
-    tip.position.set(0, -bendRadius - vertWideHeight - taperHeight - lowerHeight, zDir * (horizLength + bendRadius));
-    pinGroup.add(tip);
-
-    return pinGroup;
-}
-
-//
-// Create a 3D DIP chip mesh
+// Create a 3D DIP chip mesh using instanced pin geometries
 // @param {Object} options - Chip options
 // @param {number} options.pinCount - Number of pins per side (default: 14 for 28-pin DIP)
 // @param {number} options.length - Chip body length (default: 1.4)
@@ -276,18 +249,58 @@ export function createDIPChip(options = {}) {
     dimple.position.set(-length / 2 + 0.1, 0.08, -width / 2 + 0.1);
     chipBody.add(dimple);
 
-    // Create pins on both sides
-    function createPins(sideZ) {
+    // Instance all pins across 7 draw calls instead of 6*2*pinCount individual meshes.
+    const geos = getSharedPinGeometries();
+    const totalPins = pinCount * 2;
+    const horizMesh = new THREE.InstancedMesh(geos.horizGeo, pinMaterial, totalPins);
+    const arcPosMesh = new THREE.InstancedMesh(geos.arcPosGeo, pinMaterial, pinCount);
+    const arcNegMesh = new THREE.InstancedMesh(geos.arcNegGeo, pinMaterial, pinCount);
+    const vertWideMesh = new THREE.InstancedMesh(geos.vertWideGeo, pinMaterial, totalPins);
+    const taperMesh = new THREE.InstancedMesh(geos.taperGeo, pinMaterial, totalPins);
+    const lowerMesh = new THREE.InstancedMesh(geos.lowerGeo, pinMaterial, totalPins);
+    const tipMesh = new THREE.InstancedMesh(geos.tipGeo, pinMaterial, totalPins);
+
+    const horizLength = 0.05;
+    const bendRadius = 0.025;
+    const vertWideHeight = 0.03;
+    const taperHeight = 0.05;
+    const lowerHeight = 0.14;
+    const m = new THREE.Matrix4();
+
+    let allIdx = 0;
+    for (const sideZ of [width / 2, -width / 2]) {
+        const zDir = sideZ > 0 ? 1 : -1;
+        const outerZ = sideZ + zDir * (horizLength + bendRadius);
+        const arcMesh = zDir > 0 ? arcPosMesh : arcNegMesh;
         for (let i = 0; i < pinCount; i++) {
-            const pin = createPin(pinMaterial, sideZ);
             const xPos = -length / 2 + pinPitch + (i * pinPitch);
-            pin.position.set(xPos, 0, sideZ);
-            chipBody.add(pin);
+
+            m.makeTranslation(xPos, 0, sideZ + zDir * horizLength / 2);
+            horizMesh.setMatrixAt(allIdx, m);
+
+            m.makeTranslation(xPos, -horizLength / 2, sideZ + zDir * horizLength);
+            arcMesh.setMatrixAt(i, m);
+
+            m.makeTranslation(xPos, -bendRadius - vertWideHeight / 2, outerZ);
+            vertWideMesh.setMatrixAt(allIdx, m);
+
+            m.makeTranslation(xPos, -bendRadius - vertWideHeight, outerZ);
+            taperMesh.setMatrixAt(allIdx, m);
+
+            m.makeTranslation(xPos, -bendRadius - vertWideHeight - taperHeight - lowerHeight / 2, outerZ);
+            lowerMesh.setMatrixAt(allIdx, m);
+
+            m.makeTranslation(xPos, -bendRadius - vertWideHeight - taperHeight - lowerHeight, outerZ);
+            tipMesh.setMatrixAt(allIdx, m);
+
+            allIdx++;
         }
     }
 
-    createPins(width / 2);   // Right side pins
-    createPins(-width / 2);  // Left side pins
+    for (const mesh of [horizMesh, arcPosMesh, arcNegMesh, vertWideMesh, taperMesh, lowerMesh, tipMesh]) {
+        mesh.instanceMatrix.needsUpdate = true;
+        chipBody.add(mesh);
+    }
 
     return chipGroup;
 }
@@ -297,7 +310,7 @@ function disposeChipResources(chip) {
     const materials = new Set();
     const textures = new Set();
     chip.traverse(node => {
-        if (node.geometry) geometries.add(node.geometry);
+        if (node.geometry && !node.geometry.userData?.shared) geometries.add(node.geometry);
         const nodeMaterials = Array.isArray(node.material) ? node.material : [node.material];
         nodeMaterials.filter(Boolean).forEach(material => {
             materials.add(material);
@@ -310,7 +323,8 @@ function disposeChipResources(chip) {
 }
 
 //
-// Initialize a 3D chip scene in a container
+// Initialize a 3D chip scene in a container, sharing one offscreen WebGL context
+// across all scenes on the page and blitting each visible card to its own 2D canvas.
 // @param {HTMLElement} container - DOM element to render into
 // @param {Object} options - Scene options
 // @param {Object} options.chipOptions - Options for createDIPChip
@@ -326,29 +340,50 @@ export function initChip3DScene(container, options = {}) {
         textureOptions = {},
         autoRotate = true,
         autoRotateSpeed = 1.0,
-        cameraPosition = { x: 1.5, y: 1.2, z: 1.8 }
+        cameraPosition = { x: 1.5, y: 1.2, z: 1.8 },
+        sharedRenderer = null
     } = options;
 
-    const width = container.clientWidth || 300;
-    const height = container.clientHeight || 300;
+    let cssWidth = container.clientWidth || 300;
+    let cssHeight = container.clientHeight || 300;
 
     // Scene setup
     const scene = new THREE.Scene();
     scene.background = null; // Transparent background
 
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+    const camera = new THREE.PerspectiveCamera(45, cssWidth / cssHeight, 0.1, 1000);
     camera.position.set(cameraPosition.x, cameraPosition.y, cameraPosition.z);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setClearColor(0x000000, 0); // Transparent
-    // Decorative: the chip's part number and role are already in the card text.
-    renderer.domElement.setAttribute('aria-hidden', 'true');
-    container.appendChild(renderer.domElement);
+    // When a shared offscreen WebGLRenderer is supplied (e.g. /hardware's 9
+    // chip cards), render into it and blit to a lightweight 2D canvas per card
+    // so the page uses 1 WebGL context total. Single-chip pages own theirs.
+    const ownsRenderer = !sharedRenderer;
+    const renderer = sharedRenderer || new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    let mountCanvas;
+    let displayCtx = null;
+
+    if (ownsRenderer) {
+        renderer.setSize(cssWidth, cssHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setClearColor(0x000000, 0); // Transparent
+        // Decorative: the chip's part number and role are already in the card text.
+        renderer.domElement.setAttribute('aria-hidden', 'true');
+        mountCanvas = renderer.domElement;
+    } else {
+        mountCanvas = document.createElement('canvas');
+        mountCanvas.setAttribute('aria-hidden', 'true');
+        mountCanvas.style.width = `${cssWidth}px`;
+        mountCanvas.style.height = `${cssHeight}px`;
+        mountCanvas.style.display = 'block';
+        const dpr = window.devicePixelRatio || 1;
+        mountCanvas.width = Math.max(1, Math.round(cssWidth * dpr));
+        mountCanvas.height = Math.max(1, Math.round(cssHeight * dpr));
+        displayCtx = mountCanvas.getContext('2d');
+    }
+    container.appendChild(mountCanvas);
 
     // Controls
-    const controls = new OrbitControls(camera, renderer.domElement);
+    const controls = new OrbitControls(camera, mountCanvas);
     const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
     controls.enableDamping = !motionPreference.matches;
     controls.autoRotate = autoRotate && !motionPreference.matches;
@@ -385,7 +420,23 @@ export function initChip3DScene(container, options = {}) {
         updatingControls = true;
         const changed = controls.update();
         updatingControls = false;
-        renderer.render(scene, camera);
+
+        if (ownsRenderer) {
+            renderer.render(scene, camera);
+        } else {
+            const ratio = window.devicePixelRatio || 1;
+            const pixelW = Math.max(1, Math.round(cssWidth * ratio));
+            const pixelH = Math.max(1, Math.round(cssHeight * ratio));
+            if (mountCanvas.width !== pixelW || mountCanvas.height !== pixelH) {
+                mountCanvas.width = pixelW;
+                mountCanvas.height = pixelH;
+            }
+            renderer.setPixelRatio(ratio);
+            renderer.setSize(cssWidth, cssHeight, false);
+            renderer.render(scene, camera);
+            displayCtx.clearRect(0, 0, pixelW, pixelH);
+            displayCtx.drawImage(renderer.domElement, 0, 0, pixelW, pixelH);
+        }
         if (controls.autoRotate || (controls.enableDamping && changed)) requestRender();
     }
 
@@ -413,11 +464,16 @@ export function initChip3DScene(container, options = {}) {
     // Handle resize
     function onResize() {
         if (disposed) return;
-        const newWidth = container.clientWidth || 300;
-        const newHeight = container.clientHeight || 300;
-        camera.aspect = newWidth / newHeight;
+        cssWidth = container.clientWidth || 300;
+        cssHeight = container.clientHeight || 300;
+        camera.aspect = cssWidth / cssHeight;
         camera.updateProjectionMatrix();
-        renderer.setSize(newWidth, newHeight);
+        if (ownsRenderer) {
+            renderer.setSize(cssWidth, cssHeight);
+        } else {
+            mountCanvas.style.width = `${cssWidth}px`;
+            mountCanvas.style.height = `${cssHeight}px`;
+        }
         requestRender();
     }
 
@@ -454,10 +510,12 @@ export function initChip3DScene(container, options = {}) {
             motionPreference.removeEventListener('change', onMotionChange);
             window.removeEventListener('resize', onResize);
             disposeChipResources(chip);
-            renderer.dispose();
-            renderer.forceContextLoss();
-            if (renderer.domElement.parentNode === container) {
-                container.removeChild(renderer.domElement);
+            if (ownsRenderer) {
+                renderer.dispose();
+                renderer.forceContextLoss();
+            }
+            if (mountCanvas.parentNode === container) {
+                container.removeChild(mountCanvas);
             }
         },
 
@@ -476,14 +534,10 @@ export function initChip3DScene(container, options = {}) {
 }
 
 //
-// Render a 3D chip to a 2D image (for use in 2D canvas)
+// Render a 3D chip to a 2D image (for use in 2D canvas), optionally reusing a
+// caller-supplied shared WebGLRenderer so pre-rendering multiple chips creates
+// no extra WebGL contexts.
 // @param {Object} options - Render options
-// @param {Object} options.chipOptions - Options for createDIPChip
-// @param {Object} options.textureOptions - Options for createChipTexture
-// @param {number} options.width - Output image width (default: 150)
-// @param {number} options.height - Output image height (default: 120)
-// @param {Object} options.cameraAngle - Camera angle {x, y, z} (default: isometric view)
-// @param {number} options.rotationY - Y rotation of chip in radians (default: 0)
 // @returns {Promise<HTMLImageElement>} Promise resolving to rendered image
 //
 export async function renderChipToImage(options = {}) {
@@ -493,18 +547,12 @@ export async function renderChipToImage(options = {}) {
         width = 150,
         height = 120,
         cameraAngle = { x: 1.5, y: 1.2, z: 1.5 },
-        rotationY = 0
+        rotationY = 0,
+        sharedRenderer = null
     } = options;
 
-    // Create offscreen renderer
-    const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        preserveDrawingBuffer: true
-    });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(1); // Use 1 for consistent sizing
-    renderer.setClearColor(0x000000, 0);
+    const ownsRenderer = !sharedRenderer;
+    const renderer = sharedRenderer || createSharedChipRenderer();
 
     // Scene
     const scene = new THREE.Scene();
@@ -531,12 +579,22 @@ export async function renderChipToImage(options = {}) {
     let dataURL;
     try {
         await texture.userData.ready;
+        renderer.setPixelRatio(1);
+        renderer.setSize(width, height, false);
         renderer.render(scene, camera);
-        dataURL = renderer.domElement.toDataURL('image/png');
+        // Copy synchronously from the WebGL buffer to a 2D canvas so we never
+        // need preserveDrawingBuffer: true on the shared WebGL context.
+        const snapshot = document.createElement('canvas');
+        snapshot.width = width;
+        snapshot.height = height;
+        snapshot.getContext('2d').drawImage(renderer.domElement, 0, 0, width, height);
+        dataURL = snapshot.toDataURL('image/png');
     } finally {
         disposeChipResources(chip);
-        renderer.dispose();
-        renderer.forceContextLoss();
+        if (ownsRenderer) {
+            renderer.dispose();
+            renderer.forceContextLoss();
+        }
     }
 
     // Return as Image element
@@ -549,26 +607,33 @@ export async function renderChipToImage(options = {}) {
 }
 
 //
-// Pre-render all C64 chips to images for use in 2D canvas
+// Pre-render all C64 chips to images for use in 2D canvas, sharing one renderer
 // @param {number} width - Image width
 // @param {number} height - Image height
 // @returns {Promise<Object>} Object mapping chip names to Image elements
 //
 export async function preRenderAllChips(width = 120, height = 100) {
     const chipImages = {};
+    const renderer = createSharedChipRenderer();
 
-    for (const [name, config] of Object.entries(C64_CHIPS)) {
-        try {
-            chipImages[name] = await renderChipToImage({
-                chipOptions: config.chipOptions,
-                textureOptions: config.textureOptions,
-                width,
-                height,
-                rotationY: Math.PI / 6 // Slight angle for nice 3D look
-            });
-        } catch (e) {
-            console.warn(`Failed to render chip ${name}:`, e);
+    try {
+        for (const [name, config] of Object.entries(C64_CHIPS)) {
+            try {
+                chipImages[name] = await renderChipToImage({
+                    chipOptions: config.chipOptions,
+                    textureOptions: config.textureOptions,
+                    width,
+                    height,
+                    rotationY: Math.PI / 6, // Slight angle for nice 3D look
+                    sharedRenderer: renderer
+                });
+            } catch (e) {
+                console.warn(`Failed to render chip ${name}:`, e);
+            }
         }
+    } finally {
+        renderer.dispose();
+        renderer.forceContextLoss();
     }
 
     return chipImages;

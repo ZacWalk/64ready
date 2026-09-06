@@ -28,61 +28,75 @@ Fonts. Keep it that way.
 
 ```powershell
 .\dd.ps1 run             # dev server on http://localhost:8082
-.\dd.ps1 test            # pytest; baseline is 723 passed, 25 skipped, 0 failed
-.\dd.ps1 format          # Black (-Check to report without rewriting)
+.\dd.ps1 test            # pytest suite (emulator, SID, disk, lab UI, web routes)
+.\dd.ps1 format          # Black (--check or -Check to report without rewriting)
 .\dd.ps1 deploy          # App Engine (project is hard-pinned inside dd.ps1)
-.\dd.ps1 gen             # regenerate favicons + OG image + BASIC sample previews
+.\dd.ps1 gen             # regenerate favicons + OG image + the 64READY demo disk
 .\dd.ps1 crt             # publish CRT cartridges to Cloud Storage
 ```
 
-The 25 skips are cartridge tests without dumps at the local fixture paths. The suite
-collects 748 cases. Investigate unexpected drops in collection, and update this
-baseline when adding tests.
+Skipped cases are cartridge tests without local dumps at the fixture paths, plus
+virtual-drive tests that load real disks from `C:\collection\retro\c64` when
+present. Investigate unexpected drops in test collection or new skips.
 
 ## Layout
 
 ```
 dd.ps1                        # the only entry point for run/test/deploy/gen/crt/format
 memory-map.txt                # source data for tools/parse_memmap.py
+docs/emulator.md              # the emulator page in depth: modes, keys, LOAD, the
+                              # drive, the teaching-comment convention
 web/
   main.py                     # routes, SEO, Google auth, SITE_PAGES
   app.yaml                    # App Engine config; includes the git-ignored secrets.yaml.
-                              # /games reads static/games/index.json in Python: the
-                              # python3 runtime lets the app read static files too
-                              # (gcloud rejects application_readable)
+                              # / reads the static/*/index.json libraries in Python
+                              # and embeds them in the page: the python3 runtime
+                              # lets the app read static files too (gcloud
+                              # rejects application_readable)
   templates/                  # base.html shell + one template per route;
-                              # _c64_screen.html is the labs' shared screen macro;
-                              # games.html extends asm.html (see below)
+                              # emulator.html is the whole emulator page,
+                              # all four modes
   static/
     css/style.css             # every style on the site, single file
     icons/                    # logo.svg, drawn by hand; tools/gen_favicons.py
                               # renders the favicons and the OG image from it
     basic/  assembly/         # sample programs + index.json manifests
-                              # (gallery descriptions, topics, demo flags)
-    basic/previews/           # recorded by tools/gen_sample_previews.py
+                              # (descriptions, topics); progressive step-by-step samples
     games/                    # one complete game per .asm + index.json
-                              # (the text of the /games cards; "sid": "8580"
+                              # (the text of the game tiles; "sid": "8580"
                               # runs that game on an 8580)
+    disks/64ready.d64         # built by tools/gen_demo_disk.py; do not edit
     sid/                      # .sid tunes
     js/
-      examples.js             # sample picker shared by /, /asm and /games
+      examples.js             # sample picker shared by the BASIC, ASSEMBLY
+                              # and GAMES modes
       hardware.js chip3d.js   # bus diagram canvas + Three.js DIP renderer
+      hardware-page.js        # mounts 3D chips and pre-renders art for /hardware
+      sid-page.js sid-chip3d.js # /sid player controller + decorative 3D SID chip
       bus-trace.js            # records real bus accesses for the bus diagram
       memmap.js               # memory map explorer
       memmap-data.json        # generated annotations; only /memmap loads it
-      lab/                    # page tools for the labs: screen tools and
-                              # inspector, sample gallery, program view,
-                              # memory viewer, file menu
-      emulator/               # the C64 emulator (see README for the module table)
-tools/                        # gen_favicons.py, gen_sample_previews.py,
-                              # parse_memmap.py
-  zz/                         # ZZ's sources and Node build tools: edit the
-                              # zz_*.asm parts, not games/zz1.asm (see its README)
+      lab/                    # the emulator page: emulator-page.js (the
+                              # composition root), a controller per mode,
+                              # input controls, screen tools and inspector,
+                              # program view, memory viewer, file menu,
+                              # LOAD's shelf, the explain line and its
+                              # address-help.json (tools/gen_address_help.py)
+      emulator/               # the C64 emulator, its disk drive and the
+                              # editor (see README for the module table)
+tools/                        # gen_favicons.py, gen_demo_disk.py,
+                              # gen_address_help.py, parse_memmap.py
+  rat72/                      # Rat72's sources and Node build tools: edit the
+                              # rat72_*.asm parts, not games/rat72.asm (see its README)
 tests/                        # pytest + py_mini_racer, helpers in tests/js/
 ```
 
 Routes, nav labels and sitemap entries all come from `SITE_PAGES` in
 [web/main.py](web/main.py) — add a page there and the nav and sitemap follow.
+HTTP errors (404, 405, a 500 in production) render `templates/error.html`
+through one `HTTPException` handler, which keeps the error's own headers
+(`Allow` on a 405); the page overrides base.html's `indexing` block to swap
+the canonical link for `noindex`.
 
 ## Emulator invariants
 
@@ -170,22 +184,69 @@ Numbered BASIC editor loads also reset first. A wall-clock delay after
 `pressStop()` is not a reliable way to stop code: it depends on later emulated
 frames and functioning KERNAL interrupts. The screen RUN command and direct
 typing deliberately retain machine state.
-Page controllers clear stale debug metadata through `C64Emulator.onReset`, so
-cartridge resets and explicit reset buttons follow the same cleanup path.
+Page controllers clear stale debug metadata through `C64Emulator.onMachineReset`,
+so cartridge resets and explicit reset buttons follow the same cleanup path.
 
-**The Games page is the Assembly page with options.** `games.html` extends
-`asm.html` and sets `data-` attributes on `#asmLab` (library, joystick port,
-reset-on-run, sound-on-run); the one controller script reads them, defaulting
-to the Assembly page's behaviour, so the lifecycle tests that load `asm.html`
-cover both pages. Games take over interrupts, banking and chip registers, so
-there every run starts with `resetToBasic({ fast: true })`, which boots at turbo
-speed without touching the visitor's turbo setting. That reset runs before the
-run takes its request number, because `onReset` clears the debug state.
+**One page, one C64: changing mode never resets it.** `lab/emulator-page.js`
+makes the one `C64Emulator` and drive, and builds each mode's controller the
+first time that mode is shown; switching only changes `data-mode` on
+`#emulator` (and which controller is active). Only a mode's own controls (Run,
+Stop, LOAD's buttons and settings) and the Reset button may reset the machine.
+`emulator.takenOver`
+marks a machine that a game, a loaded program or a cartridge owns, and any
+reset clears it. GAMES runs and LOAD's runs and cartridges set it; ASSEMBLY
+runs and BASIC loads reset first when it is set or a cartridge is in, because
+the owner may have replaced interrupts, banking and chip registers. GAMES is
+the ASSEMBLY controller (`createAsmMode`) with options: its own library, a
+joystick in port 2, a reset on every run and sound on run. That reset is
+`resetToBasic({ fast: true })`, which boots at turbo speed without touching
+the visitor's turbo setting, and it runs before the run takes its request
+number, because a reset clears the debug state.
+
+**The mode lives in the address's fragment.** `#basic`, `#asm`, `#games` and
+`#load` (none is BASIC), `#games=rat72` for a program, and `#asm&z=...` for a
+shared one (`lab/mode-router.js`). A program named in the address is taken
+once and then dropped from it, so a reload after editing never brings back the
+original. `/asm` and `/games` answer 301 to `/?mode=asm` without a fragment of
+their own, so the browser keeps the fragment of the old link (a share link);
+the router moves `?mode=` into the fragment.
+
+**The disk drive works at the KERNAL's level.** `VirtualDrive` takes over the
+eight serial-bus routines (TALK, LISTEN, SECOND, TKSA, CIOUT, UNTLK, UNLSN,
+ACPTR) through the `cpu.trap` hook in `MOS6510.step`. A trap acts only when PC
+is exactly one of them and the KERNAL ROM is mapped there. It simulates the
+RTS and costs 60 cycles, under one raster line, so it can never skip a line's
+rendering or its raster interrupt. `attach()` refuses a KERNAL that is not the
+stock one. Code that talks to the 1541's own CPU (fastloaders, `M-W`, `M-E`)
+cannot work. Other load-bearing details:
+- The trapped routines only OR bits into ST (`$90`).
+- An OPEN's name or a command is carried out at UNLSN, or when another bus
+  command interrupts; CLOSE happens at once.
+- `SAVE` over an existing file discards the data and leaves 63 on the error
+  channel. Writes are buffered until the file is closed, and DISK FULL leaves
+  the disk unchanged.
+- `machine.reset()` resets the drive to its 73 message; the disk and the trap
+  stay.
+- Scratching never frees a block on track 18: on a real 1541, scratching a
+  DEL separator that points at the BAM corrupts it.
+LOAD mode watches `drive.activity` (bytes moved) for its busy light and its
+warp; `drive.ledOn` is true while a file is open.
+
+**Teaching comments only colour.** `comment-concepts.js` reads the convention
+(`== Title ==` cards; `TRY:`, `WATCH:` and `NOTE:` callouts; see
+[docs/emulator.md](docs/emulator.md)) and the editor paints cards on its
+highlight layer. Card styles may use only colour, background and box-shadow:
+anything that moves a glyph misaligns the overlay with the textarea under it.
+`.cc-line` rows use a negative `margin-inline` with equal padding, so the bar
+sits in the overlay's padding. A rule of `=` signs is not a heading, so
+programs use `; ----` rules. In BASIC comments a decimal is an address by the
+rule for code (`isCommentAddress`): the highlighter and the explain line must
+agree.
 
 **A stack change is not a subroutine return.** Both debugger controllers use
 `isTopLevelRTS()` to check the fetched opcode, entry stack depth and actual
 two-byte pop. TXS or an interrupt that preempts an RTS must not end stepping.
-The Assembly page additionally checks its known BASIC return address. A
+The ASSEMBLY controller additionally checks its known BASIC return address. A
 program that ends with BRK is seen through a second trap on the BRK vector
 (`$0316`); the KERNAL's warm start puts the vector back by itself. The traps
 live at `$02A7-$02B4`, free RAM that is also a popular home for small
@@ -205,24 +266,34 @@ the closing RETURN (`$AADB`) just below it. There is no fixed address for
 it: END, STOP and BREAK keep FOR and GOSUB frames on the stack for CONT, so
 the live stack is searched. `basicActivity()` in `lab/basic-monitor.js`
 encodes this, plus the few instructions between INLIN returning and direct
-mode being set. The program view and preview recorder rely on it, and its
-tests step through typed commands and a running program one instruction at
-a time.
+mode being set. The program view relies on it, and its tests step through
+typed commands and a running program one instruction at a time.
 
-**Sample previews are recordings, not screenshots.** After changing a BASIC
-sample, re-record its preview (`.\dd.ps1 gen`). The recorder holds back any
-border or background colour change that would come sooner than 334 ms after
-the last, so nothing in the gallery flashes more than three times a second;
-the demo reel plays by itself, so a sample that flashes must not be a `demo`.
+**The demo disk is generated.** `tools/gen_demo_disk.py` builds
+`static/disks/64ready.d64` from the games and the numbered BASIC samples, with
+the site's own assembler, tokenizer and disk code run in V8. After changing a
+game or a sample, rebuild it (`.\dd.ps1 gen`); a test fails while it is stale.
+Its MENU must stay the first file, because LOAD mode's "Run first program"
+types `LOAD"*",8,1`.
 
-**The VIC-II renders per scanline, not per frame.** `runFrame` renders the
-*previous* line on each line transition, which gives a raster IRQ handler its
-full ~63 cycles to change registers first. Batch-rendering a whole frame would
-break every split-screen effect.
+**The VIC-II draws each line once, partway along it.** `runFrame` draws a
+raster line when the line reaches `LINE_DRAW_CYCLE` (36, the middle of the
+40-column window), from the registers as they stand then: a write earlier in
+the line shows on it, a later one from the next line. River Raid's character
+set switches, written as lines end, depend on that. Every line, visible or
+not, must be drawn exactly once and in order, because `renderScanline` also
+steps the VIC's text row counters (VCBASE, RC, display or idle state) and, on
+a Bad Line, latches the row's 40 screen codes and colours. Rows therefore
+start only on Bad Lines and keep their codes for all eight lines, so a
+mid-screen YSCROLL change (River Raid's status panel, FLD) shows the right
+rows; idle lines show the byte at `$3FFF`. Batch-rendering a whole frame
+would break every split-screen effect.
 
 **A Bad Line stalls the CPU, not machine time.** CIA timers and the raster clock
 still advance during stolen cycles. Instruction overshoot carries into the next
-frame budget instead of being discarded.
+frame budget (`frameOvershoot`), so every frame ends at raster line 0 and the
+picture shown is one whole frame. When the overshoot was dropped instead, the
+end of the frame crept down the screen and tore anything that moved.
 Raster timing follows the selected clock standard: PAL is 63 cycles x 312
 lines, NTSC is 65 x 263. Frame budgets and raster-register reads must agree.
 
@@ -247,8 +318,10 @@ don't reach for `window` inside per-instruction or per-pixel code.
 Covered: CPU instruction behaviour, C64 startup to the READY prompt, BASIC
 tokenizing and execution, PSID/RSID parsing, SID register writes and audio
 generation, SID chip accuracy (envelope wrap, noise revival, filter response,
-mixing headroom, `$D418` samples, alias rejection), CIA timer/NMI timing, and
-CRT cartridge loading.
+mixing headroom, `$D418` samples, alias rejection), CIA timer/NMI timing, CRT
+cartridge loading, D64/T64 images and the virtual drive on the real KERNAL,
+the demo disk, and the mode controllers, router and input controls with small
+DOM substitutes.
 
 To verify a change that only shows up visually, drive a real browser against
 `.\dd.ps1 run` and read the screen matrix out of `machine.ram[0x0400..]`. Those
@@ -266,14 +339,16 @@ Shift. Remember to reload the page after editing a module — the browser caches
 - ES6 modules with explicit imports/exports.
 - **No `console.log` on normal paths.** Loading any page should leave the console
   empty, and so should ordinary interaction. `console.warn`/`console.error` are
-  for genuine failures; the only informational logs left report a dropped `.prg`
-  or `.crt`, which is a deliberate user action.
+  for genuine failures; the only informational logs left report a `.prg` or
+  `.crt` being loaded, which is a deliberate user action.
 - Comments say what the code cannot: an invariant, a hardware quirk, the reason
   for a constant. Not a restatement of the next line.
 
 ## UI layout
 
-Every interactive screen is a two-panel workspace with reference material below:
+Every interactive screen is a two-panel workspace. The reference pages put
+reading material below it; the emulator page's lessons live in its programs
+instead, as teaching comments beside the code:
 
 ```
 ┌──────────────────────────┬──────────────────────────────────────┐
@@ -286,14 +361,17 @@ Every interactive screen is a two-panel workspace with reference material below:
 
 | Route | Primary | Secondary | Below |
 |-------|---------|-----------|-------|
-| `/` | C64 screen | BASIC editor + live program view | Sample gallery, BASIC quick start |
-| `/asm` | C64 screen + registers | Assembly editor | 6502 quick start |
-| `/games` | C64 screen + registers | Game source | Game cards, tips for changing a game |
+| `/` | C64 screen, its controls, and the unified mode-responsive Monitor dock (`Off`, `BASIC`, `6510 & Memory`, `Screen`) | Mode bar, then the mode: an editor (GAMES adds the game tiles) or LOAD's drive, cartridge, shelf and machine settings | Nothing: the lessons are teaching comments |
 | `/hardware` | Bus simulation canvas | Scenario controls + log | Chip reference cards |
 | `/memmap` | Banking controls | Memory map table | Memory regions guide |
 | `/sid` | Voice visualiser + filter | Song selector + registers | SID documentation |
 
-`/`, `/asm` and `/games` use the emulator-specific `.c64-page` variant; `/hardware`,
+`/` uses its own `.emulator` 50/50 grid (`.emu-machine` and `.emu-panel`),
+with `data-mode` choosing the mode view and selected tab, and `data-monitor`
+on `#screenFrame` choosing the active monitor pane (`lab/monitor-dock.js`)
+from the first paint. Cinema (`.emulator.theatre`) gives the screen the whole
+width and puts the panel below; widescreen full screen places the controls,
+Exit button and monitor beside the 4:3 screen rather than over it. `/hardware`,
 `/memmap` and `/sid` use `.workspace`. `/memmap` adds a third
 `.workspace-tertiary` column for region details.
 
@@ -301,16 +379,16 @@ Layout classes: `.workspace`, `.workspace-primary`, `.workspace-secondary`,
 `.panel-content`, `.panel-header`, `.panel-body`, `.panel-footer`,
 `.info-section-below`, `.info-columns`, `.info-column`.
 
-Panels sit side by side above 1024px and stack below it.
-The BASIC, Assembly and Games labs share a short introduction with links to the
-screen, editor and that lab's reference. In the stacked layout the editor also
-links back to the screen: running a listing need not move the reader's viewport.
+Panels sit side by side above 1024px and stack below it. In the stacked
+emulator layout each mode links back to the screen, so running a listing need
+not move the reader's viewport, and the monitor starts closed so the modes
+stay near the screen.
 
 Reading sections use the vendored `static/reading/v1.css` for grids, rules and
-frames (`data-reading`). `.guide-heading` and `.info-column` supply the local type. The BASIC and Assembly
-quick starts link to their chapters with ordinary fragment links. Prose uses
-the system reading face; headings, key names and examples stay monospaced.
-Keep all reference text visible and in reading order as the grid stacks.
+frames (`data-reading`). `.guide-heading` and `.info-column` supply the local
+type. Prose uses the system reading face; headings, key names and examples
+stay monospaced. Keep all reference text visible and in reading order as the
+grid stacks.
 
 ### Design principles
 
@@ -324,8 +402,13 @@ Keep all reference text visible and in reading order as the grid stacks.
    text; `--tint-*` are palette hues lifted to pass WCAG AA as text on those
    surfaces. Use the tokens, not literal colours. Roles: yellow is the current
    or focused thing, light blue a selected option, green runs, red stops or
-   resets, cyan labels and links. The editor and the quick-start listings
-   share `--syntax-*`. The editor paints its source on a highlight layer; keep
+   resets, cyan titles and links. Every selected option (a toggle that is on,
+   the chosen preset, scenario, song or track) uses `--selected-bg` with
+   `--selected-ink`; a run or play button uses `--go-bg` and a stop button
+   `--stop-bg`, each filling on hover. Labels over a group of controls inside
+   a panel share one quiet style (grey, small, uppercase; see
+   `.control-group h3` and friends in `style.css`). The editor's token colours are
+   `--syntax-*`. The editor paints its source on a highlight layer; keep
    its cell metrics identical to the native textarea and its gutter. Forced
    colours use the native textarea text instead. The page logo, `static/icons/logo.svg`, is a hand-drawn
    vector on a transparent background. Its parachute is the C64's case badge:
@@ -334,11 +417,16 @@ Keep all reference text visible and in reading order as the grid stacks.
    blue C64 screen for the social image, so regenerate them from the SVG rather than
    editing the PNGs. `raw-images/favicon.png` is the original painting the
    logo was redrawn from; nothing is generated from it.
-4. **Discoverability** — quick-start guides are always visible, never hidden
-   behind a tab.
+4. **Discoverability** — reference guides are always visible, never hidden
+   behind a tab. On the emulator page the lessons sit in the code beside the
+   running program: step-by-step samples and teaching-comment cards.
 5. **Accessible** — interactive canvases carry an `aria-label` and are focusable,
    keyboard focus is always visible via `:focus-visible`, and animation respects
    `prefers-reduced-motion`.
 6. **Lightweight** — no framework and no bundler. The only third-party runtime
    code is Three.js, Google Sign-In and Google Fonts, all loaded straight from
    the network. Keep it that way.
+7. **One voice in the copy** — British spelling (colour, behaviour), sentence
+   case for headings and labels (panel titles stay uppercase), a space between
+   a number and its unit (8 KB, 12 V, 2 ms), spaced em dashes, and curly
+   quotes and apostrophes in visible text.

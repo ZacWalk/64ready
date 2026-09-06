@@ -310,3 +310,79 @@ class TestC64MachineSidPlayback:
         assert (
             result["nmiTriggered"] is True
         ), "NMI should have been triggered by timer underflow"
+
+    def test_mos6510_rts_wraps_pc_and_rmw_uses_computed_value(self, c64_context: MiniRacer):
+        """Regression tests for 16-bit PC wrap on RTS, interrupt P bit 5, and ISB/RRA single read."""
+        result_json = c64_context.eval(
+            """
+            JSON.stringify((function() {
+                var mem = new Uint8Array(65536);
+                var reads = 0;
+                var bus = {
+                    read(addr) {
+                        addr &= 0xffff;
+                        if (addr === 0x5000) { reads++; return 0x10; } // read-only / I/O-like address
+                        return mem[addr];
+                    },
+                    write(addr, val) {
+                        addr &= 0xffff;
+                        if (addr !== 0x5000) mem[addr] = val & 0xff;
+                    }
+                };
+                var cpu = new MOS6510(bus);
+
+                // 1. RTS from $FFFF wraps PC to $0000
+                cpu.SP = 0xff;
+                cpu.push(0xff);
+                cpu.push(0xff);
+                mem[0x0400] = 0x60; // RTS
+                cpu.PC = 0x0400;
+                cpu.step();
+                var rtsPc = cpu.PC;
+
+                // 2. ISB $5000 reads $5000 once (0x10), computes 0x11, and subtracts 0x11 (not re-read 0x10)
+                reads = 0;
+                cpu.A = 0x20;
+                cpu.P = FLAG_C | 0x20;
+                mem[0x0401] = 0xEF; // ISB abs
+                mem[0x0402] = 0x00;
+                mem[0x0403] = 0x50;
+                cpu.PC = 0x0401;
+                cpu.step();
+                var isbReads = reads;
+                var isbA = cpu.A; // 0x20 - 0x11 = 0x0F
+
+                // 3. RRA $5000 reads $5000 once (0x10), computes 0x08, and adds 0x08 (not re-read 0x10)
+                reads = 0;
+                cpu.A = 0x01;
+                cpu.P = 0x20; // C = 0
+                mem[0x0404] = 0x6F; // RRA abs
+                mem[0x0405] = 0x00;
+                mem[0x0406] = 0x50;
+                cpu.PC = 0x0404;
+                cpu.step();
+                var rraReads = reads;
+                var rraA = cpu.A; // 0x01 + 0x08 = 0x09
+
+                // 4. IRQ pushes bit 5 set and B clear even if cpu.P lacked bit 5
+                mem[0xfffe] = 0x00;
+                mem[0xffff] = 0x05;
+                cpu.SP = 0xff;
+                cpu.P = 0x00;
+                cpu.PC = 0x0407;
+                cpu.triggerIRQ();
+                cpu.step();
+                var pushedP = mem[0x0100 + ((cpu.SP + 1) & 0xff)];
+
+                return { rtsPc, isbReads, isbA, rraReads, rraA, pushedP };
+            })())
+        """
+        )
+        result = json.loads(result_json)
+        assert result["rtsPc"] == 0x0000
+        assert result["isbReads"] == 1
+        assert result["isbA"] == 0x0F
+        assert result["rraReads"] == 1
+        assert result["rraA"] == 0x09
+        assert (result["pushedP"] & 0x20) == 0x20
+        assert (result["pushedP"] & 0x10) == 0x00

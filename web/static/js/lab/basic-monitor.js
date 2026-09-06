@@ -34,7 +34,6 @@ const STRING_PREVIEW = 40;
 // so it is searched for rather than read from a fixed address. Matching
 // both return addresses also rules out a FOR or GOSUB frame on line 42117
 // ($A485), or pushed float bytes that happen to look like it.
-const READY_FRAMES = [[0x64, 0xA5, 0x85, 0xA4], [0xDB, 0xAA, 0x85, 0xA4]];
 // Once INLIN returns, the main loop reads the line's first character with
 // JSR CHRGET at $A48A, stacking $A48C, and marks direct mode at $A492.
 const MAIN_LOOP_FIRST = 0xA486;
@@ -113,8 +112,19 @@ function atReady(machine) {
     // The inner address may lie just below the live stack: INLIN pops it
     // between the calls it makes, but nothing overwrites it there.
     for (let address = top - 2; address <= 0x01FC; address++) {
-        if (READY_FRAMES.some(frame => frame.every((byte, i) => machine.peek(address + i) === byte))) {
-            return true;
+        const b0 = machine.peek(address);
+        if (b0 === 0x64) {
+            if (machine.peek(address + 1) === 0xA5
+                && machine.peek(address + 2) === 0x85
+                && machine.peek(address + 3) === 0xA4) {
+                return true;
+            }
+        } else if (b0 === 0xDB) {
+            if (machine.peek(address + 1) === 0xAA
+                && machine.peek(address + 2) === 0x85
+                && machine.peek(address + 3) === 0xA4) {
+                return true;
+            }
         }
     }
     return false;

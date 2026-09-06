@@ -60,6 +60,8 @@ def test_character_rom_half_is_selected(vic_context, vic_bank, renderer, multico
             m.write(0xD023, 3);
             const r = m.vic.renderer;
             const addresses = r.getMemoryAddresses(m);
+            // A row's screen codes are fetched once, on its Bad Line.
+            r.fetchMatrixLine(m, 0);
             let differences = 0;
             for (let y = 0; y < 8; y++) {{
                 m.vic.frameBuffer.fill(PALETTE[0]);
@@ -231,7 +233,9 @@ def test_multicolor_sprite_01_remains_opaque(vic_context):
     assert result["pixel"] == result["expectedPixel"]
 
 
-def test_raster_irq_changes_are_captured_after_each_scanline(vic_context):
+def test_a_register_written_early_in_a_line_shows_on_that_line(vic_context):
+    # Each line is drawn partway along it (LINE_DRAW_CYCLE in machine.js): a
+    # raster IRQ handler that changes the border at once colours its own line.
     result = eval_json(
         vic_context,
         """(() => {
@@ -255,6 +259,40 @@ def test_raster_irq_changes_are_captured_after_each_scanline(vic_context):
             return {
                 colors: [m.vic.frameBuffer[0], m.vic.frameBuffer[384]],
                 expected: [PALETTE[2], PALETTE[3]]
+            };
+        })()""",
+    )
+    assert result["colors"] == result["expected"]
+
+
+def test_a_register_written_late_in_a_line_shows_from_the_next(vic_context):
+    # River Raid switches character sets with $D018 as a line ends, so the
+    # switch shows from the next line; drawn on the line itself, every band
+    # of its river gained a stray line.
+    result = eval_json(
+        vic_context,
+        """(() => {
+            const m = regressionVideoMachine();
+            m.cyclesPerFrame = 17 * 63;
+            m.write(1, 0x35);
+            m.loadCode([0x4C, 0x00, 0x02], 0x0200);
+            // The raster IRQ waits out most of line 15, then changes the border
+            m.loadCode([
+                ...Array(20).fill(0xEA),
+                0xEE, 0x20, 0xD0,
+                0xA9, 1, 0x8D, 0x19, 0xD0, 0x40
+            ], 0x0300);
+            m.write(0xFFFE, 0);
+            m.write(0xFFFF, 3);
+            m.write(0xD020, 1);
+            m.write(0xD012, 15);
+            m.write(0xD01A, 1);
+            m.cpu.PC = 0x0200;
+            m.cpu.P = 0x20;
+            m.runFrame();
+            return {
+                colors: [m.vic.frameBuffer[0], m.vic.frameBuffer[384]],
+                expected: [PALETTE[1], PALETTE[2]]
             };
         })()""",
     )
@@ -306,6 +344,78 @@ def test_text_rows_start_on_their_bad_line(vic_context, yscroll, expected):
         }})()""",
     )
     assert rows == expected
+
+
+def test_text_rows_continue_when_yscroll_changes_mid_screen(vic_context):
+    # River Raid scrolls its river with YSCROLL 5, then draws its status panel
+    # with YSCROLL 3. A row starts only on a Bad Line, so the rows count on
+    # through the change: idle lines, then rows 20-23. Working rows out from
+    # YSCROLL showed rows 21-24, and the panel's spare logo in row 24.
+    vic_context.eval(render_frame_js())
+    rows = eval_json(
+        vic_context,
+        """(() => {
+            const m = regressionVideoMachine();
+            m.write(0xD011, 0x15);
+            m.write(0xD018, 0x14);
+            for (let row = 0; row < 25; row++) {
+                m.write(0x0400 + row * 40, 160);
+                m.write(0xD800 + row * 40, row & 15);
+            }
+            for (let line = 15; line < 15 + 272; line++) {
+                if (line === 213) m.write(0xD011, 0x1B);
+                m.vic.renderer.renderScanline(m.vic.frameBuffer, m, line);
+            }
+            const shown = [];
+            for (let line = 213; line < 251; line++) {
+                shown.push(PALETTE.indexOf(m.vic.frameBuffer[(line - 15) * 384 + 32]));
+            }
+            return shown;
+        })()""",
+    )
+    # Colour = row number: lines 213-218 idle in the background colour (0)
+    assert rows == [0] * 6 + [4] * 8 + [5] * 8 + [6] * 8 + [7] * 8
+
+
+def test_a_text_row_keeps_the_codes_fetched_on_its_bad_line(vic_context):
+    # The VIC reads a row's screen codes and colours once, on its Bad Line.
+    # Changing screen memory partway through a row shows from the next row.
+    result = eval_json(
+        vic_context,
+        """(() => {
+            const m = regressionVideoMachine();
+            m.write(0xD018, 0x14);
+            m.write(0x0400, 160);
+            m.vic.renderer.renderScanline(m.vic.frameBuffer, m, 51);
+            m.write(0x0400, 32);
+            m.write(0xD800, 2);
+            m.vic.renderer.renderScanline(m.vic.frameBuffer, m, 52);
+            return {
+                pixels: [m.vic.frameBuffer[36 * 384 + 32], m.vic.frameBuffer[37 * 384 + 32]],
+                expected: PALETTE[1]
+            };
+        })()""",
+    )
+    assert result["pixels"] == [result["expected"]] * 2
+
+
+def test_lines_between_rows_show_the_idle_byte(vic_context):
+    # With YSCROLL 7, row 0 starts four lines into the window. The VIC is
+    # idle above it and draws the byte at $3FFF, set bits in black.
+    vic_context.eval(render_frame_js())
+    pixels = eval_json(
+        vic_context,
+        """(() => {
+            const m = regressionVideoMachine();
+            m.write(0xD011, 0x1F);
+            m.write(0xD021, 6);
+            m.write(0x3FFF, 0xAA);
+            renderWholeFrame(m);
+            return Array.from(m.vic.frameBuffer.slice(36 * 384 + 32, 36 * 384 + 40))
+                .map(pixel => PALETTE.indexOf(pixel));
+        })()""",
+    )
+    assert pixels == [0, 6, 0, 6, 0, 6, 0, 6]
 
 
 def test_24_row_mode_covers_window_edges_with_border(vic_context):
@@ -367,6 +477,81 @@ def test_scrolled_graphics_stay_inside_the_display_window(
         }})()""",
     )
     assert result == {"beyondWindow": True, "lastColumnShown": True}
+
+
+def test_sprite_collisions_trigger_vic_irqs_and_collide_behind_vertical_border(
+    vic_context,
+):
+    result = eval_json(
+        vic_context,
+        """(() => {
+            const m = regressionVideoMachine();
+            m.write(0xD015, 3);
+            m.write(0xD01A, 6); // enable sprite-bg (bit 1) and sprite-sprite (bit 2) IRQ
+            m.write(0x2008, 0x80);
+            regressionSprite(m, 0, 1);
+            regressionSprite(m, 1, 2);
+            m.vic.renderer.renderScanline(m.vic.frameBuffer, m, 51);
+            const inWindow = {
+                ss: m.peek(0xD01E),
+                sb: m.peek(0xD01F),
+                irq: m.vic.irqStatus & 0x86,
+                cpuIrq: m.cpu.irqPending
+            };
+
+            // Move both sprites into the top border (Y=20 -> raster 21) and verify
+            // sprite-sprite collisions still latch without painting over the border.
+            m.read(0xD01E);
+            m.write(0xD019, 0x0F);
+            m.write(0xD001, 20);
+            m.write(0xD003, 20);
+            m.vic.renderer.renderScanline(m.vic.frameBuffer, m, 21);
+            const borderPixel = m.vic.frameBuffer[(21 - 15) * 384 + 32];
+            return {
+                inWindow,
+                borderColl: m.peek(0xD01E),
+                borderIntact: borderPixel === PALETTE[2]
+            };
+        })()""",
+    )
+    assert result["inWindow"] == {"ss": 3, "sb": 3, "irq": 0x86, "cpuIrq": True}
+    assert result["borderColl"] == 3
+    assert result["borderIntact"]
+
+
+def test_render_snapshot_draws_current_registers_without_mutating_state(vic_context):
+    result = eval_json(
+        vic_context,
+        """(() => {
+            const m = regressionVideoMachine();
+            const r = m.vic.renderer;
+            r.vcBase = 120;
+            r.rc = 3;
+            m.write(0xD020, 5);
+            let putCalled = 0;
+            const fakeImageData = {data: new Uint8ClampedArray(384 * 272 * 4)};
+            r.imageData = fakeImageData;
+            r.imageDataArray = fakeImageData.data;
+            r.renderSnapshot({putImageData() { putCalled++; }}, m);
+            const r0 = fakeImageData.data[0];
+            const g0 = fakeImageData.data[1];
+            const b0 = fakeImageData.data[2];
+            return {
+                putCalled,
+                pixel: (r0 << 16) | (g0 << 8) | b0,
+                expected: PALETTE[5],
+                vcBase: r.vcBase,
+                rc: r.rc
+            };
+        })()""",
+    )
+    assert result == {
+        "putCalled": 1,
+        "pixel": result["expected"],
+        "expected": result["expected"],
+        "vcBase": 120,
+        "rc": 3,
+    }
 
 
 def test_sprites_are_hidden_but_still_collide_under_the_side_border(vic_context):

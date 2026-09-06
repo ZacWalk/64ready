@@ -177,7 +177,9 @@ def test_releasing_one_shift_keeps_other_shift_down(emulator_ui):
     assert ctx.eval("emulator.machine.keys.has('1,7')")
 
 
-@pytest.mark.parametrize("tag", ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY", "A"])
+@pytest.mark.parametrize(
+    "tag", ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY", "A"]
+)
 def test_native_controls_keep_their_keyboard_events(emulator_ui, tag):
     ctx = emulator_ui
     ctx.eval(
@@ -359,6 +361,63 @@ def test_reset_invalidates_pending_basic_loads(emulator_ui):
     assert ctx.eval("cancelled && !oldReady && newReady")
 
 
+def test_worklet_path_warp_audio_skip_and_paused_render_skip(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval(
+        """
+        var posted = [];
+        var workletCleared = 0;
+        window.AudioContext.prototype.audioWorklet = {
+            addModule() { return Promise.resolve(); }
+        };
+        var AudioWorkletNode = class {
+            constructor() {
+                this.port = {
+                    postMessage(msg) {
+                        if (msg.type === 'samples') posted.push(msg.buffer.byteLength);
+                        if (msg.type === 'clear') workletCleared++;
+                    },
+                    close() {}
+                };
+            }
+            connect() {}
+            disconnect() {}
+        };
+        emulator.enableAudio();
+        """
+    )
+    assert ctx.eval("emulator.useWorklet && emulator.audioProcessor !== null")
+    ctx.eval(
+        """
+        var frameBuffers = [];
+        emulator.machine.runFrame = buf => {
+            frameBuffers.push(buf !== undefined);
+            emulator.machine.audioSamplesGenerated = buf ? 4 : 0;
+        };
+        emulator.runOneFrame(true);  // warping skips audio synthesis
+        emulator.runOneFrame(false); // normal frame posts samples to worklet
+        emulator.reset();
+        """
+    )
+    assert ctx.eval("JSON.stringify(frameBuffers)") == "[false,true]"
+    assert ctx.eval("JSON.stringify(posted)") == "[16]"
+    assert ctx.eval("workletCleared") == 1
+
+    # Paused loop renders once on pause, then skips idle re-blits
+    ctx.eval(
+        """
+        var renders = 0;
+        emulator.vicRenderer.render = () => { renders++; };
+        emulator.running = true;
+        emulator.pause();
+        emulator.loop();
+        emulator.loop();
+        emulator.loop();
+        """
+    )
+    assert ctx.eval("renders") == 1
+
+
 def test_basic_readiness_is_latched_until_reset(emulator_ui):
     ctx = emulator_ui
     ctx.eval(
@@ -529,3 +588,97 @@ def test_ctrl_v_is_left_to_the_browser_for_pasting(emulator_ui):
     )
     assert not ctx.eval("paste.defaultPrevented")
     assert ctx.eval("emulator.machine.keys.size") == 0
+
+
+def test_number_pad_diagonals_move_the_joystick_on_two_axes(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval(
+        """
+        emulator.setActiveJoystick(2);
+        var press = keyEvent('9', 'Numpad9');
+        emulator.handleKeyPress(press);
+        """
+    )
+    assert ctx.eval("press.defaultPrevented")
+    assert ctx.eval("JSON.stringify([...emulator.machine.joystick].sort())") == (
+        '["2,right","2,up"]'
+    )
+    ctx.eval("emulator.frame++; emulator.handleKeyRelease(keyEvent('9', 'Numpad9'));")
+    assert ctx.eval("emulator.machine.joystick.size") == 0
+
+
+def test_a_gamepad_and_the_keyboard_can_hold_the_same_button(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval(
+        """
+        emulator.setActiveJoystick(2);
+        emulator.handleKeyPress(keyEvent(' ', 'Space'));
+        emulator.setGamepadJoystick(2, { fire: true });
+        emulator.frame++;
+        emulator.handleKeyRelease(keyEvent(' ', 'Space'));
+        """
+    )
+    # The gamepad still holds fire after the key comes up...
+    assert ctx.eval("emulator.machine.joystick.has('2,fire')")
+    ctx.eval("emulator.setGamepadJoystick(2, {});")
+    assert not ctx.eval("emulator.machine.joystick.has('2,fire')")
+    # ...and a second gamepad drives the other port by itself.
+    ctx.eval("emulator.setGamepadJoystick(1, { left: true });")
+    assert ctx.eval("emulator.machine.joystick.has('1,left')")
+
+
+def test_keys_pressed_from_the_page_bring_their_own_shift(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval("emulator.pressVirtualKey('F2', true);")
+    # F2 is SHIFT and F1.
+    assert ctx.eval(
+        "emulator.machine.keys.has('0,4') && emulator.machine.keys.has('1,7')"
+    )
+    ctx.eval("emulator.frame++; emulator.pressVirtualKey('F2', false);")
+    assert ctx.eval("emulator.machine.keys.size") == 0
+    # A click shorter than a frame still reaches the KERNAL's scan.
+    ctx.eval(
+        """
+        emulator.pressVirtualKey('RUNSTOP', true);
+        emulator.pressVirtualKey('RUNSTOP', false);
+        """
+    )
+    assert ctx.eval("emulator.machine.keys.has('7,7')")
+    ctx.eval("emulator.running = true; emulator.lastTime = -25; emulator.loop();")
+    assert not ctx.eval("emulator.machine.keys.has('7,7')")
+
+
+def test_page_up_is_the_restore_key(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval(
+        """
+        var restores = 0;
+        emulator.machine.pressRestore = () => restores++;
+        var press = keyEvent('PageUp', 'PageUp');
+        emulator.handleKeyPress(press);
+        var repeat = keyEvent('PageUp', 'PageUp');
+        repeat.repeat = true;
+        emulator.handleKeyPress(repeat);
+        """
+    )
+    assert ctx.eval("restores") == 1
+    assert ctx.eval("press.defaultPrevented && repeat.defaultPrevented")
+
+
+def test_the_loop_runs_at_turbo_speed_while_the_drive_works(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval(
+        """
+        var reported = [];
+        var busy = true;
+        emulator.onFrame(count => reported.push(count));
+        emulator.autoWarp = () => busy;
+        emulator.running = true;
+        emulator.loop();
+        busy = false;
+        emulator.lastTime = -25;
+        emulator.loop();
+        """
+    )
+    assert ctx.eval("JSON.stringify(reported)") == "[40,1]"
+    assert ctx.eval("emulator.turbo") is False

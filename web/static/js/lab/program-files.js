@@ -26,10 +26,19 @@ const DRAFT_SAVE_DELAY_MS = 400;
 // @param {Function} options.say - (message) => void, for status messages
 // @param {Function} [options.isPristine] - (text) => true if the text is an
 //   unedited sample, which is not worth keeping as a draft
-// @returns {{restore: Function}}
+// @param {Function} [options.shareUrl] - (fragment) => the link to copy; by
+//   default this page's address with the fragment
+// @param {Function} [options.ownsShare] - (hash) => true if a shared program
+//   in this fragment is for this editor (the page has several)
+// @param {Function} [options.clearShare] - Take a restored program out of the
+//   address, so reloading brings back the visitor's own draft
+// @returns {{restore: Function, keepDraft: Function}}
 //
 export function attachProgramFiles(editor, {
-    draftKey, extension, fileName, buildPrg, openPrg, say, isPristine = () => false
+    draftKey, extension, fileName, buildPrg, openPrg, say, isPristine = () => false,
+    shareUrl = fragment => `${location.origin}${location.pathname}#${fragment}`,
+    ownsShare = () => true,
+    clearShare = () => history.replaceState(null, '', location.pathname + location.search)
 }) {
     let saveTimer = null;
     // After a share link the visitor's own draft is out of sight. Until they
@@ -100,7 +109,7 @@ export function attachProgramFiles(editor, {
         },
 
         share: async () => {
-            const url = `${location.origin}${location.pathname}#${await encodeShareFragment(editor.getValue())}`;
+            const url = shareUrl(await encodeShareFragment(editor.getValue()));
             try {
                 await navigator.clipboard.writeText(url);
                 say('Share link copied. Anyone who opens it gets this program.');
@@ -128,6 +137,9 @@ export function attachProgramFiles(editor, {
         try {
             const bytes = new Uint8Array(await file.arrayBuffer());
             const isPrg = file.name.toLowerCase().endsWith('.prg');
+            if (isPrg && typeof openPrg !== 'function') {
+                throw new Error('PRG files can only be opened in BASIC mode. Use LOAD mode to run binary PRG files.');
+            }
             const text = isPrg ? openPrg(bytes) : new TextDecoder().decode(bytes);
             editor.setValue(text.replace(/\r\n?/g, '\n'));
             say(`Opened ${file.name}.`);
@@ -145,12 +157,12 @@ export function attachProgramFiles(editor, {
     async function restore() {
         let shared = null;
         try {
-            shared = await decodeShareFragment(location.hash);
+            if (ownsShare(location.hash)) shared = await decodeShareFragment(location.hash);
         } catch (error) {
             console.warn('Ignoring an unreadable share link:', error);
         }
         if (shared !== null) {
-            history.replaceState(null, '', location.pathname + location.search);
+            clearShare();
             if (!editor.getValue()) {
                 sharedText = shared.replace(/\r\n?/g, '\n');
                 editor.setValue(shared);
@@ -165,5 +177,14 @@ export function attachProgramFiles(editor, {
         return null;
     }
 
-    return { restore };
+    //
+    // A link to a sample (#basic=balloon) puts that sample in the editor
+    // instead of the visitor's draft. As after a share link, keep the draft
+    // until they write code of their own.
+    //
+    function keepDraft() {
+        if (storage.get(draftKey)) sharedText = '';
+    }
+
+    return { restore, keepDraft };
 }

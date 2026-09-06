@@ -1,11 +1,15 @@
+import functools
+import hmac
 import json
 import os
+import secrets
 from datetime import date
 from typing import NamedTuple
 from urllib.parse import urlparse
 
 from flask import (
     Flask,
+    g,
     render_template,
     redirect,
     url_for,
@@ -17,6 +21,7 @@ from flask import (
 )
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
+from werkzeug.exceptions import HTTPException
 
 app = Flask(__name__)
 
@@ -35,6 +40,54 @@ app.config.update(
 )
 
 
+def csp_nonce():
+    """Return a per-request CSP nonce, generating one on first use."""
+    nonce = getattr(g, "csp_nonce", None)
+    if nonce is None:
+        nonce = secrets.token_urlsafe(16)
+        g.csp_nonce = nonce
+    return nonce
+
+
+def _build_csp():
+    """Build the Content-Security-Policy header for the current response."""
+    nonce = getattr(g, "csp_nonce", None)
+    script_src = ["'self'"]
+    if nonce:
+        # hardware.html and sid.html use a nonced import map for Three.js.
+        script_src.append(f"'nonce-{nonce}'")
+        script_src.append("https://unpkg.com")
+    if request.endpoint == "sid":
+        # sid-player.js registers its AudioWorklet processor from a Blob URL.
+        script_src.append("blob:")
+
+    style_src = ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"]
+    connect_src = ["'self'"]
+    frame_src = ["'none'"]
+
+    if GOOGLE_CLIENT_ID:
+        script_src.append("https://accounts.google.com/gsi/client")
+        style_src.append("https://accounts.google.com/gsi/style")
+        connect_src.append("https://accounts.google.com")
+        frame_src = ["https://accounts.google.com"]
+
+    directives = [
+        "default-src 'self'",
+        f"script-src {' '.join(script_src)}",
+        f"style-src {' '.join(style_src)}",
+        "font-src 'self' https://fonts.gstatic.com",
+        "img-src 'self' data:",
+        f"connect-src {' '.join(connect_src)}",
+        "worker-src 'self' blob:",
+        f"frame-src {' '.join(frame_src)}",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "frame-ancestors 'self'",
+        "form-action 'self'",
+    ]
+    return "; ".join(directives)
+
+
 @app.after_request
 def _security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -44,6 +97,7 @@ def _security_headers(response):
         "Permissions-Policy",
         "geolocation=(), microphone=(), camera=(), payment=()",
     )
+    response.headers.setdefault("Content-Security-Policy", _build_csp())
     if _IS_PROD:
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
@@ -66,6 +120,8 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 @app.before_request
 def _redirect_to_canonical_host():
     """301-redirect any non-canonical, non-local host to CANONICAL_HOST."""
+    if request.path == "/health":
+        return None
     host = (request.host or "").split(":")[0].lower()
     if not host or host == CANONICAL_HOST or host in _LOCAL_HOSTS:
         return None
@@ -97,6 +153,7 @@ def inject_canonical():
         "canonical_static_url": canonical_static_url,
         "CURRENT_YEAR": date.today().year,
         "ASSET_VERSION": os.environ.get("GAE_VERSION", "dev"),
+        "csp_nonce": csp_nonce,
     }
 
 
@@ -120,6 +177,15 @@ def _safe_redirect_target(target):
     return target
 
 
+def _get_csrf_token():
+    """Return the per-session CSRF token, creating one on demand."""
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+    return token
+
+
 def get_user_info():
     """Get the current logged-in user info from session."""
     return {
@@ -135,15 +201,25 @@ def inject_user():
     return {
         "user": get_user_info(),
         "google_client_id": GOOGLE_CLIENT_ID,
+        "csrf_token": _get_csrf_token,
     }
 
 
 @app.route("/auth/google", methods=["POST"])
 def google_auth():
     """Handle Google Sign-In callback."""
+    csrf_cookie = request.cookies.get("g_csrf_token")
+    csrf_body = request.form.get("g_csrf_token")
+    if (
+        not csrf_cookie
+        or not csrf_body
+        or not hmac.compare_digest(csrf_cookie, csrf_body)
+    ):
+        abort(400, "Google sign-in CSRF check failed. Try signing in again.")
+
     token = request.form.get("credential")
     if not token:
-        abort(400, "No credential provided")
+        abort(400, "Google sign-in sent no credential. Try signing in again.")
 
     try:
         idinfo = id_token.verify_oauth2_token(
@@ -153,6 +229,7 @@ def google_auth():
         # Wipe any pre-login state (e.g. CSRF token of an unauth'd visitor)
         # before stamping the verified identity onto the session.
         session.clear()
+        session["csrf_token"] = secrets.token_urlsafe(32)
         session["user_email"] = idinfo.get("email")
         session["user_name"] = idinfo.get("name")
         # Only trust an https:// picture URL. Refuse javascript:/data:/etc.
@@ -165,12 +242,16 @@ def google_auth():
         # verify_oauth2_token can raise ValueError or google.auth exceptions.
         # Log details server-side; never echo them back to the client.
         app.logger.warning("Google token verification failed: %s", e)
-        abort(401, "Invalid token")
+        abort(401, "Google sign-in could not be verified. Try signing in again.")
 
 
-@app.route("/auth/logout")
+@app.route("/auth/logout", methods=["POST"])
 def logout():
     """Log out the current user."""
+    expected = session.get("csrf_token")
+    provided = request.form.get("csrf_token")
+    if not expected or not provided or not hmac.compare_digest(expected, provided):
+        abort(400, "Invalid logout request. Reload the page and try again.")
     session.clear()
     return redirect(url_for("index"))
 
@@ -195,24 +276,10 @@ class Page(NamedTuple):
 SITE_PAGES = [
     Page(
         "index",
-        "BASIC",
-        "Write and run Commodore 64 BASIC in the browser",
+        "Emulator",
+        "A Commodore 64 in your browser: BASIC, assembly, games and your own disks",
         "monthly",
         "1.0",
-    ),
-    Page(
-        "asm",
-        "Assembly",
-        "Assemble, run and single-step 6502 machine code",
-        "monthly",
-        "0.9",
-    ),
-    Page(
-        "games",
-        "Games",
-        "Play C64 games written in 6502 assembly, then change their code",
-        "monthly",
-        "0.9",
     ),
     Page(
         "hardware",
@@ -224,7 +291,7 @@ SITE_PAGES = [
     Page(
         "memmap",
         "Memory",
-        "See how banking maps ROM, RAM and I/O into 64KB",
+        "See how banking maps ROM, RAM and I/O into 64 KB",
         "monthly",
         "0.9",
     ),
@@ -245,25 +312,115 @@ def inject_nav():
     }
 
 
+# The emulator page's modes. The address names one in its fragment (#asm);
+# the server only sees ?mode=, which the old pages redirect to.
+EMULATOR_MODES = ("basic", "asm", "games", "load")
+
+# Each mode with a library reads it from static/<folder>/index.json. The
+# python3 runtime lets the app read static files too (gcloud rejects
+# application_readable), so the page can list them without a fetch.
+LIBRARY_FOLDERS = {"basic": "basic", "asm": "assembly", "games": "games"}
+
+
+@functools.lru_cache(maxsize=None)
+def _load_library(folder):
+    """The examples listed in static/<folder>/index.json, in their order."""
+    index = os.path.join(app.static_folder, folder, "index.json")
+    with open(index, encoding="utf-8") as f:
+        return tuple(json.load(f)["examples"])
+
+
+def _by_category(examples):
+    """(category, examples) pairs in the order each category first appears."""
+    groups = {}
+    for example in examples:
+        groups.setdefault(example["category"], []).append(example)
+    return list(groups.items())
+
+
+# Additional crawlable entry points included in sitemap.xml (not repeated in
+# the main nav, where Emulator opens all four modes in one page).
+SITEMAP_EXTRA_PAGES = [
+    Page(
+        "asm",
+        "Assembly",
+        "Write, assemble and step 6502 code on a C64",
+        "monthly",
+        "0.9",
+    ),
+    Page(
+        "games",
+        "Games",
+        "Play C64 games in 6502 assembly and edit their source",
+        "monthly",
+        "0.9",
+    ),
+]
+
+# Per-mode metadata when the emulator is opened at /, /asm or /games.
+EMULATOR_PAGE_META = {
+    "basic": {
+        "title": "Commodore 64 Emulator Online: BASIC, 6502, Games & Disks | 64Ready",
+        "description": (
+            "A Commodore 64 in your browser. Write BASIC, assemble and single-step "
+            "6502 code, play C64 games and change their source, or load your own disks "
+            "and cartridges."
+        ),
+        "heading": "Commodore 64 Emulator Online",
+    },
+    "asm": {
+        "title": "6502 Assembler & Debugger · Commodore 64 Emulator Online | 64Ready",
+        "description": (
+            "Write, assemble and single-step 6502 machine code in a browser-based "
+            "Commodore 64 emulator with live CPU registers, flags and memory inspection."
+        ),
+        "heading": "Commodore 64 6502 Assembler and Debugger",
+    },
+    "games": {
+        "title": "C64 Games with Source · Commodore 64 Emulator Online | 64Ready",
+        "description": (
+            "Play Commodore 64 games in your browser, read their 6502 assembly source, "
+            "change the code and re-assemble on a live emulated C64."
+        ),
+        "heading": "Commodore 64 Games Online with 6502 Source",
+    },
+}
+
+
+def _render_emulator(mode, *, meta_key=None):
+    if mode not in EMULATOR_MODES:
+        mode = "basic"
+    libraries = {
+        name: _load_library(folder) for name, folder in LIBRARY_FOLDERS.items()
+    }
+    meta = EMULATOR_PAGE_META.get(meta_key or mode, EMULATOR_PAGE_META["basic"])
+    return render_template(
+        "emulator.html",
+        initial_mode=mode,
+        page_title=meta["title"],
+        page_description=meta["description"],
+        page_heading=meta["heading"],
+        libraries=libraries,
+        grouped={name: _by_category(items) for name, items in libraries.items()},
+    )
+
+
 @app.route("/")
 def index():
-    """Render the BASIC tutorial page."""
-    return render_template("index.html")
+    """Render the emulator: BASIC, assembly, games and loading in one page."""
+    return _render_emulator(request.args.get("mode", "basic"), meta_key="basic")
 
 
 @app.route("/asm")
 def asm():
-    """Render the 6502 Assembly Lab page."""
-    return render_template("asm.html")
+    """Render the emulator opened in ASSEMBLY mode as a crawlable entry page."""
+    return _render_emulator("asm", meta_key="asm")
 
 
 @app.route("/games")
 def games():
-    """Render the games page: the Assembly Lab with complete games to play."""
-    index = os.path.join(app.static_folder, "games", "index.json")
-    with open(index, encoding="utf-8") as f:
-        game_list = json.load(f)["examples"]
-    return render_template("games.html", games=game_list)
+    """Render the emulator opened in GAMES mode as a crawlable entry page."""
+    return _render_emulator("games", meta_key="games")
 
 
 @app.route("/hardware")
@@ -291,8 +448,53 @@ def about():
 
 
 # ---------------------------------------------------------------------------
+# Error pages
+# ---------------------------------------------------------------------------
+
+
+def _c64_screen(error):
+    """The error as a C64 would print it, shown on the error page's screen."""
+    if error.code == 404:
+        # The missing page as a file name: a C64 one is at most 16 characters.
+        name = request.path.lstrip("/").upper()[:16]
+        lines = [
+            f'LOAD"{name}",8',
+            "",
+            f"SEARCHING FOR {name}",
+            "?FILE NOT FOUND  ERROR",
+        ]
+    else:
+        # BASIC's own spacing: two spaces before ERROR.
+        lines = [f"?{error.name.upper().removesuffix(' ERROR')}  ERROR"]
+    return "\n".join(lines + ["READY.", ""])
+
+
+@app.errorhandler(HTTPException)
+def http_error(error):
+    """Render an HTTP error (a 404, a 405, a 500 in production) in the site's layout."""
+    page = render_template(
+        "error.html",
+        error=error,
+        title="Page not found" if error.code == 404 else error.name.capitalize(),
+        screen=_c64_screen(error),
+    )
+    response = make_response(page, error.code)
+    # Keep the headers the error carries, such as Allow on a 405.
+    for key, value in error.get_headers():
+        if key.lower() != "content-type":
+            response.headers[key] = value
+    return response
+
+
+# ---------------------------------------------------------------------------
 # SEO: robots.txt and sitemap.xml
 # ---------------------------------------------------------------------------
+
+
+@app.route("/health")
+def health():
+    """Lightweight health check endpoint."""
+    return Response("ok", status=200, mimetype="text/plain")
 
 
 @app.route("/robots.txt")
@@ -303,6 +505,7 @@ def robots_txt():
         "User-agent: *\n"
         "Allow: /\n"
         "Disallow: /auth/\n"
+        "Disallow: /health\n"
         "\n"
         f"Sitemap: {sitemap_url}\n"
     )
@@ -313,7 +516,7 @@ def robots_txt():
 def sitemap_xml():
     """Serve a sitemap.xml listing all public pages."""
     urls = []
-    for page in SITE_PAGES:
+    for page in (*SITE_PAGES, *SITEMAP_EXTRA_PAGES):
         urls.append(
             {
                 "loc": canonical_url_for(page.endpoint),

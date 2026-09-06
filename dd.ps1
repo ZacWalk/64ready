@@ -5,7 +5,7 @@
 #   deploy  - Deploy to Google App Engine
 #   run     - Run the local development server
 #   test    - Run all tests using pytest
-#   gen     - Generate the favicons, social image and BASIC sample previews
+#   gen     - Generate the favicons, social image and demo disk
 
 param(
     [Parameter(Position=0)]
@@ -17,7 +17,11 @@ param(
     [string]$Version = "",
 
     # Format options: report badly formatted files instead of rewriting them
-    [switch]$Check
+    [switch]$Check,
+
+    # Capture extra arguments (e.g. `--check` for format) so unknown ones fail cleanly.
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs = @()
 )
 
 # Hard-pinned: this site deploys to the c64ready project. Never deploy
@@ -28,6 +32,28 @@ $TARGET_PROJECT = "c64ready"
 
 $ErrorActionPreference = "Stop"
 $ScriptRoot = $PSScriptRoot
+
+$unknownArgs = @()
+foreach ($arg in $ExtraArgs) {
+    if ($Command -eq "format" -and $arg -ceq "--check") {
+        $Check = $true
+    } else {
+        $unknownArgs += $arg
+    }
+}
+if ($unknownArgs.Count -gt 0) {
+    Write-Host "[FAIL] Unknown argument(s) for '$Command': $($unknownArgs -join ' ')" -ForegroundColor Red
+    Write-Host "       Run '.\dd.ps1 help' for usage." -ForegroundColor Yellow
+    exit 1
+}
+if ($Command -ne "format" -and $Check) {
+    Write-Host "[FAIL] -Check is only valid with the 'format' command." -ForegroundColor Red
+    exit 1
+}
+if ($Command -ne "deploy" -and ($NoPromote -or $Version)) {
+    Write-Host "[FAIL] -NoPromote and -Version are only valid with the 'deploy' command." -ForegroundColor Red
+    exit 1
+}
 
 function Show-Help {
     Write-Host ""
@@ -40,10 +66,10 @@ function Show-Help {
     Write-Host "  deploy         - Deploy to Google App Engine"
     Write-Host "  run            - Run the local development server"
     Write-Host "  test           - Run all tests using pytest"
-    Write-Host "  gen            - Generate the favicons, social image and BASIC sample previews"
+    Write-Host "  gen            - Generate the favicons, social image and demo disk"
     Write-Host "  crt            - Deploy CRT files to Cloud Storage"
     Write-Host "  format         - Format Python files with Black"
-    Write-Host "  format -Check  - Report badly formatted files without changing them"
+    Write-Host "  format --check - Report badly formatted files without changing them (also -Check)"
     Write-Host "  help           - Show this help message"
     Write-Host ""
     Write-Host "Deploy Options:" -ForegroundColor Green
@@ -209,7 +235,7 @@ function Test-Deployment {
     Write-Host "Verifying deployment..." -ForegroundColor Yellow
 
     $base = "https://$TARGET_PROJECT.appspot.com"
-    $paths = @("/", "/asm", "/games", "/hardware", "/memmap", "/sid", "/about", "/robots.txt", "/sitemap.xml")
+    $paths = @("/", "/asm", "/games", "/hardware", "/memmap", "/sid", "/about", "/robots.txt", "/sitemap.xml", "/health")
     $failed = @()
 
     foreach ($path in $paths) {
@@ -285,16 +311,17 @@ function Invoke-Run {
 
 function Invoke-Gen {
     Write-Host "========================================" -ForegroundColor Cyan
-    Write-Host "  Generating Icons and Sample Previews" -ForegroundColor Cyan
+    Write-Host "  Generating Icons and the Demo Disk" -ForegroundColor Cyan
     Write-Host "========================================" -ForegroundColor Cyan
     Write-Host ""
 
     $VenvPython = Get-VenvPython
     $genFavicons = Join-Path $ScriptRoot "tools\gen_favicons.py"
-    $genPreviews = Join-Path $ScriptRoot "tools\gen_sample_previews.py"
+    $genDemoDisk = Join-Path $ScriptRoot "tools\gen_demo_disk.py"
 
     # Install the generator packages if any is missing: Pillow writes the
-    # images, resvg-py renders the logo and py_mini_racer runs the emulator.
+    # images, resvg-py renders the logo and py_mini_racer runs the site's
+    # assembler and disk code for the demo disk.
     & $VenvPython -c "import PIL, resvg_py, py_mini_racer" 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Generator packages missing. Installing..." -ForegroundColor Yellow
@@ -305,9 +332,8 @@ function Invoke-Gen {
     & $VenvPython $genFavicons
 
     if ($LASTEXITCODE -eq 0) {
-        Write-Host ""
-        Write-Host "Recording BASIC sample previews on the emulator..." -ForegroundColor Yellow
-        & $VenvPython $genPreviews
+        Write-Host "Running gen_demo_disk.py..." -ForegroundColor Yellow
+        & $VenvPython $genDemoDisk
     }
 
     if ($LASTEXITCODE -eq 0) {
@@ -328,12 +354,11 @@ function Invoke-Test {
 
     $VenvPython = Get-VenvPython
     
-    # Install the test packages if any is missing. Pillow reads the recorded
-    # sample previews.
-    & $VenvPython -c "import pytest, py_mini_racer, PIL" 2>&1 | Out-Null
+    # Install the test packages if any is missing.
+    & $VenvPython -c "import pytest, py_mini_racer" 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Test packages missing. Installing..." -ForegroundColor Yellow
-        & $VenvPython -m pip install pytest py_mini_racer pillow
+        & $VenvPython -m pip install pytest py_mini_racer
     }
     
     $testsDir = Join-Path $ScriptRoot "tests"

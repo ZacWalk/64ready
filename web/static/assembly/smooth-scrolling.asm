@@ -1,20 +1,23 @@
-; Smooth Horizontal Scrolling
-; Uses VIC-II scroll register to smoothly scroll text
-; telling the story of the VIC-II chip designers
-;
-; $D016 bits 0-2 = horizontal scroll (0-7 pixels)
-; When scroll reaches 0, shift all characters left
+; == Smooth scrolling ==
+; Characters sit on a grid of 8-pixel cells. To move text smoothly,
+; the VIC-II can slide the whole picture 0-7 pixels to the right: bits
+; 0-2 of $D016. Counting them down 7, 6 ... 0 moves the text left a
+; pixel a frame; then every character moves one cell left in screen
+; memory, a new one comes in on the right, and the count starts at 7.
+; This one tells the story of the VIC-II's designers.
 
     ORG $C000       ; Free RAM BASIC never uses: SYS 49152 runs it
 
     SEI             ; Disable interrupts
 
-    ; Disable CIA1 timer interrupts (they interfere!)
+    ; Switch off the CIA timer interrupt, so only the VIC-II calls IRQ
     LDA #$7F        ; Clear all CIA1 interrupt sources
     STA $DC0D
     LDA $DC0D       ; Read to acknowledge any pending
 
-    ; Clear screen first
+; NOTE: four stores per X clear the 1000 bytes of the screen. The last
+; starts at $06E8, so it stops at $07E7 and leaves alone the sprite
+; pointers at $07F8.
     LDA #$20        ; Space character
     LDX #$00
 CLR:
@@ -25,13 +28,16 @@ CLR:
     INX
     BNE CLR
 
-    ; Set colors
+    ; Set colours
     LDA #$00        ; Black background
     STA $D021
     LDA #$06        ; Blue border
     STA $D020
 
-    ; Set up raster IRQ for smooth timing
+; == Changing $D016 at the right moment ==
+; The interrupt comes at line 252, below the text. Changing the scroll
+; while the beam is in the border means no frame ever shows half of a
+; move. (The Raster Interrupt sample explains these registers.)
     LDA #$FC        ; Bottom of screen
     STA $D012
     LDA $D011
@@ -64,7 +70,10 @@ IRQ:
     LDA #$07
     STA XSCROLL     ; Reset scroll to 7
 
-    ; Shift line 12 left by one character
+; == Moving the characters ==
+; Row 12 starts at $05E0, 1024 + 12 x 40. Each byte moves one cell
+; left, then the next character of the message goes in column 39.
+; WATCH: press Screen in the memory viewer to see the bytes move.
     LDX #$00
 SHIFT:
     LDA $05E1,X     ; Row 12, column X+1
@@ -84,7 +93,6 @@ NOTEND:
     INX
     STX TEXTPOS     ; Save next position
 
-    ; Convert to screen code and display
     STA $0607       ; Row 12, column 39
 
 SETSCROLL:
@@ -93,6 +101,8 @@ SETSCROLL:
     AND #$F8        ; Clear scroll bits
     ORA XSCROLL     ; Set new scroll
     STA $D016
+; TRY: AND #$F0 also clears bit 3 of $D016, which narrows the screen
+; to 38 columns: the border then hides the cells coming and going.
 
     ; Acknowledge IRQ
     LDA #$01
@@ -105,8 +115,11 @@ XSCROLL:
 TEXTPOS:
     BYTE $00
 
-; Scrolling message - story of VIC-II designers
-; Screen codes: A-Z = $01-$1A, space = $20
+; == The message, in screen codes ==
+; These bytes go straight into screen memory, so they are screen
+; codes, not PETSCII: A-Z are $01-$1A and a space is $20.
+; NOTE: TEXT would store PETSCII, where A is $41: put straight on the
+; screen, $41 shows as a graphics character.
 TEXT:
     BYTE $20,$20,$20,$20,$20,$20,$20,$20  ; leading spaces
     ; "THE VIC-II CHIP WAS DESIGNED BY "

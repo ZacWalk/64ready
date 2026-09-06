@@ -111,7 +111,7 @@ export class ProgramView {
     //
     constructor(emulator, editor, root) {
         this.emulator = emulator;
-        this.editor = editor;
+        this.editor = null;
         this.root = root;
         this.profiler = new LineProfiler();
         this.generation = emulator.bootGeneration;
@@ -123,21 +123,39 @@ export class ProgramView {
         this.rowOrder = '';
         this.motion = typeof matchMedia === 'function'
             ? matchMedia('(prefers-reduced-motion: reduce)') : null;
-        this.setSource(editor.getValue());
+        this.active = true;
+        this.setSource('');
         this.build();
+        if (editor) this.setEditor(editor);
 
         emulator.onFrame(frames => this.observe(frames));
         emulator.onStateChange(() => this.refresh());
-        editor.onValueChange(text => {
+        root.addEventListener('toggle', () => this.refresh());
+    }
+
+    setEditor(editor) {
+        this.editor = editor;
+        this.setSource(editor ? editor.getValue() : '');
+        editor?.onValueChange(text => {
             this.setSource(text);
             this.refresh();
         });
-        root.addEventListener('toggle', () => this.refresh());
+        this.refresh();
     }
 
     setSource(text) {
         this.sourceLines = text.split(/\r?\n/);
         this.lineMap = editorLineMap(text);
+    }
+
+    //
+    // The view samples the machine only while it can be seen: the emulator
+    // page hides it with BASIC mode.
+    // @param {boolean} active
+    //
+    setActive(active) {
+        this.active = active;
+        if (active) this.refresh();
     }
 
     build() {
@@ -182,6 +200,7 @@ export class ProgramView {
     // @param {number} frames - Emulated frames since the last update
     //
     observe(frames) {
+        if (!this.active) return;
         if (this.emulator.bootGeneration !== this.generation) {
             this.generation = this.emulator.bootGeneration;
             this.profiler.reset();
@@ -256,7 +275,14 @@ export class ProgramView {
             }
             if (line !== null && state !== 'ready') running = this.lineMap.get(line) ?? null;
         }
-        this.editor.setLineActivity(running, heat);
+        let activityKey = String(running);
+        for (const [editorLine, level] of heat) {
+            activityKey += `|${editorLine}:${level.toFixed(2)}`;
+        }
+        if (activityKey !== this.lastActivityKey) {
+            this.lastActivityKey = activityKey;
+            this.editor?.setLineActivity(running, heat);
+        }
 
         if (!this.root.open) return;
         this.renderNow(state, line, linked && inProgram.has(line));

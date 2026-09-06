@@ -20,6 +20,7 @@ import {
     TokenType,
     BASIC_START
 } from './basic-tokenizer.js';
+import { classifyLines, lineClass, markComment } from './comment-concepts.js';
 
 // ============================================================================
 // CODE EDITOR CLASS
@@ -43,6 +44,19 @@ export function changedLines(before, after) {
         endNew--;
     }
     return { first, endOld, endNew };
+}
+
+//
+// The index in `line` of the character drawn in display column `column`,
+// with tabs widened to the next multiple of `tabSize` as CSS draws them.
+//
+export function indexAtColumn(line, column, tabSize = 2) {
+    let shown = 0;
+    for (let i = 0; i < line.length; i++) {
+        shown += line[i] === '\t' ? tabSize - (shown % tabSize) : 1;
+        if (column < shown) return i;
+    }
+    return line.length;
 }
 
 //
@@ -70,6 +84,7 @@ export class CodeEditor {
             fontSize: options.fontSize || 16,
             lineNumbers: options.lineNumbers !== false,
             highlightErrors: options.highlightErrors !== false,
+            validationDelay: options.validationDelay ?? 0,
             onLoad: options.onLoad || null,
             onChange: options.onChange || null,
             ...options
@@ -82,6 +97,7 @@ export class CodeEditor {
         this.info = '';
         this.value = '';
         this.changeListeners = new Set();
+        this._validateTimer = null;
 
         this.init();
     }
@@ -127,10 +143,11 @@ export class CodeEditor {
             <div class="editor-container">
                 <div class="line-numbers" aria-hidden="true"></div>
                 <div class="editor-wrapper">
-                    <textarea class="editor-textarea" aria-label="${isAsm ? 'Assembly code editor' : 'BASIC code editor'}" title="Tab to indent, Shift+Tab to leave the editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+                    <textarea class="editor-textarea" aria-label="${isAsm ? 'Assembly code editor' : 'BASIC code editor'}" title="Tab to indent, Shift+Tab to leave the editor${this.options.onEscape ? ', Esc to type on the C64' : ''}" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
                     <div class="editor-highlight" aria-hidden="true"></div>
                 </div>
             </div>
+            ${this.options.explain ? `<p class="editor-explain idle"><span class="explain-term"></span> <span class="explain-text"></span></p>` : ''}
             <div class="editor-status">
                 <span class="status-text">Ready</span>
                 <span class="error-count"></span>
@@ -165,6 +182,8 @@ export class CodeEditor {
 
         // Bind events
         this.bindEvents();
+        this.explainBar = this.options.explain ? this.container.querySelector('.editor-explain') : null;
+        if (this.explainBar) this.bindExplain();
 
         // Set font size
         this.setFontSize(this.options.fontSize);
@@ -185,8 +204,17 @@ export class CodeEditor {
             this.reportedErrors = [];
             this.info = '';
             this.updateHighlight();
-            this.updateLineNumbers();
-            this.validateCode();
+            if (this.options.validationDelay > 0 && typeof setTimeout === 'function') {
+                this.updateLineNumbers();
+                this.updateStatus();
+                if (this._validateTimer !== null) clearTimeout(this._validateTimer);
+                this._validateTimer = setTimeout(() => {
+                    this._validateTimer = null;
+                    this.validateCode();
+                }, this.options.validationDelay);
+            } else {
+                this.validateCode();
+            }
             this.notifyChange();
         });
 
@@ -208,6 +236,12 @@ export class CodeEditor {
 
         // Handle tab key and search shortcuts
         this.textarea.addEventListener('keydown', (e) => {
+            // Esc hands the keyboard back to the page (to the C64 screen).
+            if (e.key === 'Escape' && this.options.onEscape) {
+                e.preventDefault();
+                this.options.onEscape();
+                return;
+            }
             if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
                 e.preventDefault();
                 this.insertText(' '.repeat(this.options.tabSize));
@@ -289,6 +323,93 @@ export class CodeEditor {
             });
         }
 
+    }
+
+    // ------------------------------------------------------------------
+    // The explain line: options.explain(line, column, language) returns
+    // { term, text } for the thing at the caret or under the pointer.
+    // ------------------------------------------------------------------
+
+    bindExplain() {
+        this.explainTerm = this.explainBar.querySelector('.explain-term');
+        this.explainText = this.explainBar.querySelector('.explain-text');
+        const caret = () => this.explainAtCaret();
+        for (const name of ['keyup', 'click', 'focus']) this.textarea.addEventListener(name, caret);
+        this.textarea.addEventListener('mouseleave', caret);
+        // At most once a display frame, however fast the pointer moves.
+        let pointer = null;
+        this.textarea.addEventListener('mousemove', event => {
+            const waiting = pointer !== null;
+            pointer = event;
+            if (waiting) return;
+            requestAnimationFrame(() => {
+                const latest = pointer;
+                pointer = null;
+                this.explainAtPointer(latest);
+            });
+        });
+        this.showExplanation(null);
+    }
+
+    // Explain again, for help that has just become available.
+    refreshExplain() {
+        this.explained = undefined;
+        this.explainAtCaret();
+    }
+
+    explainAtCaret() {
+        if (!this.explainBar) return;
+        const text = this.textarea.value;
+        const position = this.textarea.selectionStart;
+        const start = text.lastIndexOf('\n', position - 1) + 1;
+        const end = text.indexOf('\n', position);
+        const line = text.slice(start, end < 0 ? text.length : end);
+        let column = position - start;
+        // A caret just after a word still means that word.
+        if (column > 0 && (column >= line.length || /\s/.test(line[column]))) column--;
+        this.showExplanation(this.options.explain(line, column, this.options.language));
+    }
+
+    explainAtPointer(event) {
+        const cell = this.measureCell();
+        const rect = this.textarea.getBoundingClientRect();
+        const style = getComputedStyle(this.textarea);
+        const x = event.clientX - rect.left - parseFloat(style.paddingLeft) + this.textarea.scrollLeft;
+        const y = event.clientY - rect.top - parseFloat(style.paddingTop) + this.textarea.scrollTop;
+        const line = (this.overlayLines ?? [])[Math.floor(y / cell.height)];
+        if (!cell.width || line === undefined || x < 0) {
+            this.explainAtCaret();
+            return;
+        }
+        const column = indexAtColumn(line, Math.floor(x / cell.width), this.options.tabSize);
+        const found = column < line.length ? this.options.explain(line, column, this.options.language) : null;
+        if (found) this.showExplanation(found);
+        else this.explainAtCaret();
+    }
+
+    // The size of one character cell, measured once in the overlay's font.
+    measureCell() {
+        if (!this.cell) {
+            const probe = document.createElement('span');
+            probe.textContent = 'M'.repeat(64);
+            probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+            this.highlight.appendChild(probe);
+            const width = probe.getBoundingClientRect().width / 64;
+            probe.remove();
+            this.cell = { width, height: parseFloat(getComputedStyle(this.textarea).lineHeight) || 20 };
+        }
+        return this.cell;
+    }
+
+    showExplanation(found) {
+        const key = found ? `${found.term}\n${found.text}` : '';
+        if (key === this.explained) return;
+        this.explained = key;
+        // A keyword is shown as it is used: POKE address, value.
+        this.explainTerm.textContent = found?.syntax ?? found?.term ?? '';
+        this.explainText.textContent = found?.text
+            ?? 'Point at an instruction, keyword or address to see what it does.';
+        this.explainBar.classList.toggle('idle', !found);
     }
 
     //
@@ -399,49 +520,86 @@ export class CodeEditor {
     //
     insertText(text) {
         this.textarea.focus();
-        // Unlike assigning value or setRangeText(), this preserves native undo
-        // and emits the input event that updates highlighting and onChange.
-        document.execCommand('insertText', false, text);
+        // Prefer execCommand when supported so native undo is preserved; fall
+        // back to setRangeText if the browser ignores or drops execCommand.
+        if (typeof document.execCommand === 'function' && document.execCommand('insertText', false, text)) {
+            return;
+        }
+        const start = this.textarea.selectionStart;
+        const end = this.textarea.selectionEnd;
+        if (typeof this.textarea.setRangeText === 'function') {
+            this.textarea.setRangeText(text, start, end, 'end');
+        } else {
+            this.textarea.value = this.textarea.value.slice(0, start) + text + this.textarea.value.slice(end);
+            this.textarea.selectionStart = this.textarea.selectionEnd = start + text.length;
+        }
+        this.textarea.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
     //
     // Update the syntax highlighting overlay. The overlay holds one element
     // per line, so typing in a long program redraws only the lines between
     // the unchanged start and end of the text. When the overlay is not what
-    // was last drawn, it is drawn afresh.
+    // was last drawn, it is drawn afresh. Teaching comments are drawn as
+    // cards (comment-concepts.js); a line's part in a card can change when
+    // another line does, so every row's class is checked, and only the
+    // changed ones are touched.
     // @private
     //
     updateHighlight() {
         const lines = this.textarea.value.split('\n');
+        const classes = classifyLines(lines, this.options.language).map(lineClass);
         const shown = this.overlayLines;
         const rows = this.highlight.children;
-        const drawLines = from => from.map(line => `<div>${this.highlightLineHtml(line)}\n</div>`).join('');
+        const drawLines = (from, offset) => from
+            .map((line, i) => `<div class="${classes[offset + i]}">${this.highlightLineHtml(line)}\n</div>`)
+            .join('');
         this.overlayLines = lines;
         if (!shown || rows.length !== shown.length) {
-            this.highlight.innerHTML = drawLines(lines);
+            this.highlight.innerHTML = drawLines(lines, 0);
             return;
         }
 
         const { first, endOld, endNew } = changedLines(shown, lines);
         for (let i = endOld - 1; i >= first; i--) rows[i].remove();
-        const html = drawLines(lines.slice(first, endNew));
-        if (!html) return;
-        if (first < rows.length) rows[first].insertAdjacentHTML('beforebegin', html);
-        else this.highlight.insertAdjacentHTML('beforeend', html);
+        const html = drawLines(lines.slice(first, endNew), first);
+        if (html) {
+            if (first < rows.length) rows[first].insertAdjacentHTML('beforebegin', html);
+            else this.highlight.insertAdjacentHTML('beforeend', html);
+        }
+        for (let i = 0; i < rows.length; i++) {
+            if (rows[i].className !== classes[i]) rows[i].className = classes[i];
+        }
     }
 
     // Both highlighters work a line at a time, so a line can be drawn alone.
+    // A comment is drawn as one run, with its teaching pieces picked out.
     highlightLineHtml(line) {
-        const tokens = this.options.language === 'asm'
-            ? highlightAssembly(line)
-            : highlightBasic(line);
+        const language = this.options.language;
+        const tokens = language === 'asm' ? highlightAssembly(line) : highlightBasic(line);
         let html = '';
+        let comment = '';
+        const flushComment = () => {
+            if (!comment) return;
+            const pieces = markComment(comment, language).map(piece => {
+                const escaped = this.escapeHtml(piece.text);
+                return piece.kind ? `<span class="cc-${piece.kind}">${escaped}</span>` : escaped;
+            });
+            html += `<span class="token-comment">${pieces.join('')}</span>`;
+            comment = '';
+        };
         for (const token of tokens) {
+            if (token.type === TokenType.COMMENT) {
+                comment += token.text;
+                continue;
+            }
+            flushComment();
             const escaped = this.escapeHtml(token.text);
             html += token.type === TokenType.DEFAULT
                 ? escaped
                 : `<span class="token-${token.type}">${escaped}</span>`;
         }
+        flushComment();
         return html;
     }
 
@@ -459,7 +617,7 @@ export class CodeEditor {
             return;
         }
 
-        const count = this.textarea.value.split('\n').length;
+        const count = this.overlayLines ? this.overlayLines.length : this.textarea.value.split('\n').length;
         // The gutter is given the width of its longest number (plus the rows'
         // padding and its border) rather than sizing itself to its rows, so
         // that nothing else changing in the editor, such as the status bar,
@@ -554,7 +712,7 @@ export class CodeEditor {
     // @private
     //
     updateStatus() {
-        const lines = this.textarea.value.split('\n').length;
+        const lines = this.overlayLines ? this.overlayLines.length : this.textarea.value.split('\n').length;
         const chars = this.textarea.value.length;
         const problems = this.allErrors();
 
@@ -599,13 +757,16 @@ export class CodeEditor {
     setValue(text) {
         // A textarea reports its value with \n line endings; keep the value
         // given to listeners the same whether it was typed or set.
+        if (this._validateTimer !== null) {
+            clearTimeout(this._validateTimer);
+            this._validateTimer = null;
+        }
         text = text.replace(/\r\n?/g, '\n');
         this.textarea.value = text;
         this.value = text;
         this.reportedErrors = [];
         this.info = '';
         this.updateHighlight();
-        this.updateLineNumbers();
         this.validateCode();
         this.notifyChange();
     }
@@ -687,6 +848,7 @@ export class CodeEditor {
     //
     setFontSize(size) {
         this.options.fontSize = size;
+        this.cell = null;
         this.textarea.style.fontSize = `${size}px`;
         this.highlight.style.fontSize = `${size}px`;
         this.lineNumbers.style.fontSize = `${size}px`;
@@ -756,7 +918,6 @@ export class CodeEditor {
     setHighlightErrors(enabled) {
         this.options.highlightErrors = enabled;
         this.validateCode();
-        this.updateLineNumbers();
     }
 }
 

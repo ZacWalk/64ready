@@ -1,13 +1,13 @@
 //
-// @fileoverview Sample program picker shared by the BASIC and Assembly pages.
+// @fileoverview Sample program library shared by the emulator's modes.
 // @module examples
 //
-// Both /basic and /assembly ship an index.json of the form
+// Each library folder (basic/, assembly/, games/) ships an index.json of the
+// form
 //   { "examples": [ { "id", "title", "category", "file", ... } ] }
-// alongside the source files themselves. This module turns that index into a
-// grouped <select> and loads the source on demand.
-//
-// @see https://www.turbo8bit.com/
+// alongside the source files themselves. The emulator page has the index in
+// the page already (load()); populate() fetches it and fills a <select>.
+// Sources are fetched on demand.
 //
 
 export class ExampleLibrary {
@@ -20,6 +20,16 @@ export class ExampleLibrary {
         this.baseUrl = baseUrl;
         this.byId = new Map();
         this.selectionId = 0;
+    }
+
+    //
+    // Use an index the page already holds instead of fetching it.
+    // @param {Array<Object>} examples - The index's "examples" array
+    //
+    load(examples) {
+        this.byId.clear();
+        for (const example of examples) this.byId.set(example.id, example);
+        return this;
     }
 
     //

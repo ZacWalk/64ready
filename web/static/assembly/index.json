@@ -4,67 +4,145 @@
       "id": "hello",
       "title": "Hello Registers",
       "category": "Basics",
-      "file": "hello-registers.asm"
+      "file": "hello-registers.asm",
+      "description": "Loads numbers into A, X and Y and copies them from one register to another: step through and watch each change.",
+      "concepts": [
+        "LDA/LDX/LDY",
+        "Registers",
+        "Transfers"
+      ]
+    },
+    {
+      "id": "mathBits",
+      "title": "Math, Logic & Shifts",
+      "category": "Basics",
+      "file": "math-and-bits.asm",
+      "description": "Adds with ADC, subtracts with SBC, shifts bits with ASL/LSR, and masks with AND, ORA and EOR.",
+      "concepts": [
+        "ADC/SBC",
+        "AND/ORA/EOR",
+        "ASL/LSR"
+      ]
     },
     {
       "id": "loop",
       "title": "Counting Loop",
       "category": "Basics",
-      "file": "counting-loop.asm"
+      "file": "counting-loop.asm",
+      "description": "INX counts X up until it wraps from 255 to 0, and the zero flag ends the loop.",
+      "concepts": [
+        "INX",
+        "BNE",
+        "Zero flag"
+      ]
     },
     {
       "id": "compare",
       "title": "Compare & Branch",
       "category": "Basics",
-      "file": "compare-branch.asm"
+      "file": "compare-branch.asm",
+      "description": "CPX compares X with 16 by subtracting, keeps only the flags, and BNE loops until the two match.",
+      "concepts": [
+        "CPX",
+        "Flags",
+        "Branches"
+      ]
     },
     {
       "id": "poke",
       "title": "Change Border Color",
       "category": "Memory",
-      "file": "border-color.asm"
+      "file": "border-color.asm",
+      "description": "Stores colour numbers straight into the VIC-II's border and background registers at $D020 and $D021.",
+      "concepts": [
+        "STA",
+        "VIC-II",
+        "Colours"
+      ]
     },
     {
       "id": "stack",
       "title": "Stack Push/Pop",
       "category": "Memory",
-      "file": "stack-pushpop.asm"
+      "file": "stack-pushpop.asm",
+      "description": "PHA pushes two bytes onto the stack at $0100-$01FF, and PLA pulls them back off, last in, first out.",
+      "concepts": [
+        "PHA/PLA",
+        "Stack",
+        "Stack pointer"
+      ]
     },
     {
       "id": "subroutine",
       "title": "Subroutine Call",
       "category": "Subroutines",
-      "file": "subroutine-call.asm"
+      "file": "subroutine-call.asm",
+      "description": "JSR calls a routine that adds 10 to A, twice, and RTS returns through the address JSR left on the stack.",
+      "concepts": [
+        "JSR/RTS",
+        "Stack",
+        "ADC"
+      ]
     },
     {
       "id": "chrout",
       "title": "Print Character",
       "category": "Subroutines",
-      "file": "print-character.asm"
+      "file": "print-character.asm",
+      "description": "Calls CHROUT, the KERNAL routine at $FFD2, to print HI! just as PRINT would.",
+      "concepts": [
+        "KERNAL",
+        "CHROUT",
+        "PETSCII"
+      ]
     },
     {
       "id": "print",
       "title": "Print String",
       "category": "Subroutines",
-      "file": "print-string.asm"
+      "file": "print-string.asm",
+      "description": "Walks through a message that ends in a zero byte with indexed addressing, printing each character with CHROUT.",
+      "concepts": [
+        "Indexed addressing",
+        "BYTE data",
+        "CHROUT"
+      ]
     },
     {
       "id": "raster",
       "title": "Raster Interrupt",
       "category": "VIC-II Graphics",
-      "file": "raster-interrupt.asm"
+      "file": "raster-interrupt.asm",
+      "description": "Two raster interrupts take turns, 50 times a second, to split the screen into a blue half and a red half.",
+      "concepts": [
+        "Raster IRQ",
+        "VIC-II",
+        "IRQ vector"
+      ]
     },
     {
       "id": "scroll",
       "title": "Smooth Scrolling",
       "category": "VIC-II Graphics",
-      "file": "smooth-scrolling.asm"
+      "file": "smooth-scrolling.asm",
+      "description": "A message glides across the screen: $D016 slides it a pixel at a time, then the characters move one cell.",
+      "concepts": [
+        "Fine scroll",
+        "Raster IRQ",
+        "Screen codes"
+      ]
     },
     {
       "id": "vscroll",
       "title": "Vertical Scrolling",
       "category": "VIC-II Graphics",
-      "file": "vertical-scrolling.asm"
+      "file": "vertical-scrolling.asm",
+      "description": "Text rolls up the screen with $D011's fine scroll, read through a zero-page pointer, then hands the C64 back to BASIC.",
+      "concepts": [
+        "Fine scroll",
+        "Indirect indexed",
+        "Raster IRQ"
+      ]
     }
   ]
 }

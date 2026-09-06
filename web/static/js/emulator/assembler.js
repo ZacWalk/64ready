@@ -368,7 +368,7 @@ export class Assembler {
                     this.symbols.set(parsed.label, value);
                     this.earlyEquates.add(line.lineNum);
                 }
-            } catch (e) {
+            } catch {
                 // Reported against its line by the main pass.
             }
         }
@@ -603,10 +603,24 @@ export class Assembler {
             skipSpace();
             const rest = source.slice(pos);
             let match;
+            if (rest.startsWith('+')) {
+                pos++;
+                return primary();
+            }
             if (rest.startsWith('-')) {
                 pos++;
                 const value = primary();
                 return value === null ? null : -value;
+            }
+            if (rest.startsWith('<')) {
+                pos++;
+                const value = primary();
+                return value === null ? null : value & 0xFF;
+            }
+            if (rest.startsWith('>')) {
+                pos++;
+                const value = primary();
+                return value === null ? null : (value >> 8) & 0xFF;
             }
             if (rest.startsWith('(')) {
                 pos++;
@@ -950,6 +964,7 @@ export class Assembler {
 * @returns {number} Byte value
 */
 function readMemoryByte(memory, address) {
+    if (typeof memory.peek === 'function') return memory.peek(address) & 0xFF;
     return (typeof memory.read === 'function' ? memory.read(address) : memory[address]) & 0xFF;
 }
 
@@ -967,7 +982,7 @@ export function disassembleInstruction(memory, address) {
         const { mnemonic, mode } = entry;
         const size = getInstructionSize(mode);
         let operand = '';
-        let bytes = [opcode];
+        const bytes = [opcode];
 
         if (size === 2) {
             const value = readMemoryByte(memory, address + 1);
@@ -1048,9 +1063,10 @@ function formatOperand(mode, value, nextAddress) {
             return `($${value.toString(16).padStart(2, '0').toUpperCase()},X)`;
         case MODE.IZY:
             return `($${value.toString(16).padStart(2, '0').toUpperCase()}),Y`;
-        case MODE.REL:
-            const target = nextAddress + (value > 127 ? value - 256 : value);
+        case MODE.REL: {
+            const target = (nextAddress + (value > 127 ? value - 256 : value)) & 0xFFFF;
             return `$${target.toString(16).padStart(4, '0').toUpperCase()}`;
+        }
         default:
             return `$${value.toString(16).toUpperCase()}`;
     }
