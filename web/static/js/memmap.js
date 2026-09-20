@@ -30,7 +30,9 @@ let memoryEntries = [];
 // Load memory map data
 async function loadMemoryData() {
     try {
-        const response = await fetch('/static/js/memmap-data.json');
+        const url = document.querySelector('.memmap-workspace')?.dataset?.memmapData
+            || '/static/js/memmap-data.json';
+        const response = await fetch(url);
         if (!response.ok) {
             throw new Error(`HTTP ${response.status} ${response.statusText}`);
         }
@@ -41,9 +43,7 @@ async function loadMemoryData() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', async () => {
-    // Load memory data first
-    await loadMemoryData();
+document.addEventListener('DOMContentLoaded', () => {
     // Banking state
     const state = {
         loram: true,   // Bit 0 - BASIC ROM visible
@@ -122,6 +122,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     // The focus key of the cell the details panel describes
     let shownKey = null;
+    let labelNames = new Set();
     // Shared handler registry: focusKey -> { inspect, group, index } so ~430
     // cells reuse four shared listener functions instead of allocating ~2,000 closures.
     const cellActions = new Map();
@@ -173,10 +174,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         group[Math.max(0, Math.min(group.length - 1, target))].focus();
     }
 
-    // Initialize
+    // Initialize immediately so the 4 KB rows render before JSON finishes loading.
     updateMemoryMap();
     setupEventListeners();
     setupFind();
+    if (typeof loadMemoryData === 'function') {
+        loadMemoryData().then(() => {
+            if (!memoryEntries.length) return;
+            populateFindSuggestions();
+            updateMemoryMap();
+        });
+    }
 
     function setupEventListeners() {
         // Bit button toggles
@@ -979,22 +987,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Find a location by label (EXTCOL), hex address ($D020 or D020) or
     // decimal address (53280), as "Mapping the Commodore 64" gives both.
     //
-    function setupFind() {
-        if (!findForm || !findInput) return;
+    function populateFindSuggestions() {
         const labels = document.getElementById('memory-labels');
-        const names = new Set(memoryEntries.map(entry => entry.name));
-        [...names].sort().forEach(name => {
+        labelNames = new Set(memoryEntries.map(entry => entry.name));
+        if (!labels) return;
+        labels.innerHTML = '';
+        [...labelNames].sort().forEach(name => {
             const option = document.createElement('option');
             option.value = name;
-            labels?.appendChild(option);
+            labels.appendChild(option);
         });
+    }
+
+    function setupFind() {
+        if (!findForm || !findInput) return;
+        populateFindSuggestions();
         findForm.addEventListener('submit', event => {
             event.preventDefault();
             findLocation(findInput.value);
         });
         // Choosing a suggestion finds it at once.
         findInput.addEventListener('input', () => {
-            if (names.has(findInput.value)) findLocation(findInput.value);
+            if (labelNames.has(findInput.value)) findLocation(findInput.value);
         });
     }
 

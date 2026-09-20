@@ -2,75 +2,64 @@
 // @fileoverview 3D chip cards and pre-rendered chip art for /hardware
 // @module hardware-page
 //
-// Mounts the interactive Three.js DIP chips on the hardware reference cards
-// and pre-renders top-down chip sprites for the 2D bus diagram in hardware.js.
+// Defers loading Three.js and mounting the interactive DIP chips until the
+// below-the-fold chip cards scroll near the viewport, keeping WebGL off the
+// initial page load while hardware.js renders flat chips right away.
 //
 
-import { createSharedChipRenderer, initChip3DScene, renderChipToImage, C64_CHIPS } from './chip3d.js';
-
-// Chip configuration for hardware page (matching C64C motherboard photo)
-const chipConfigs = {
-    'chip-cpu': C64_CHIPS.CPU_6510,
-    'chip-vic': C64_CHIPS.VIC_6569,
-    'chip-sid': C64_CHIPS.SID_6581,
-    'chip-cia1': C64_CHIPS.CIA_6526,
-    'chip-cia2': C64_CHIPS.CIA_6526,
-    'chip-mmu': C64_CHIPS.MMU,
-    'chip-rom': C64_CHIPS.ROM_COMBINED,
-    'chip-ram1': C64_CHIPS.RAM_4464,
-    'chip-ram2': C64_CHIPS.RAM_4464
+const CHIP_CONFIG_KEYS = {
+    'chip-cpu': 'CPU_6510',
+    'chip-vic': 'VIC_6569',
+    'chip-sid': 'SID_6581',
+    'chip-cia1': 'CIA_6526',
+    'chip-cia2': 'CIA_6526',
+    'chip-mmu': 'MMU',
+    'chip-rom': 'ROM_COMBINED',
+    'chip-ram1': 'RAM_4464',
+    'chip-ram2': 'RAM_4464'
 };
 
-// Share one offscreen WebGL context across all 9 chip cards and the 8
-// pre-rendered bus-diagram sprites so the browser never hits its context limit.
-const sharedRenderer = typeof createSharedChipRenderer === 'function' ? createSharedChipRenderer() : null;
+const SIMULATOR_CHIP_KEYS = [
+    'CPU_6510',
+    'VIC_6569',
+    'SID_6581',
+    'CIA_6526',
+    'MMU',          // Replaces PLA on Short Board
+    'RAM_4464',     // 4464 chips at U9/U10
+    'ROM_COMBINED', // BASIC + KERNAL 251913-01
+    'CHAROM'        // Character ROM 901225-01
+];
+
+let chip3dPromise = null;
+let sharedRenderer = null;
+let simulatorArtStarted = false;
 const chipScenes = [];
+const mountedIds = new Set();
 
-// Initialize all 3D chips on the chip cards
-Object.entries(chipConfigs).forEach(([containerId, config]) => {
-    const container = document.getElementById(containerId);
-    if (container) {
-        const scene = initChip3DScene(container, {
-            textureOptions: config.textureOptions,
-            chipOptions: config.chipOptions,
-            autoRotate: true,
-            autoRotateSpeed: 0.5,
-            cameraPosition: { x: 1.2, y: 1.0, z: 1.5 },
-            sharedRenderer
+function loadChip3D() {
+    if (!chip3dPromise) {
+        chip3dPromise = import('./chip3d.js').then(mod => {
+            if (!sharedRenderer && typeof mod.createSharedChipRenderer === 'function') {
+                sharedRenderer = mod.createSharedChipRenderer();
+            }
+            if (!simulatorArtStarted && typeof window.setChipImages === 'function') {
+                simulatorArtStarted = true;
+                renderSimulatorChips(mod);
+            }
+            return mod;
         });
-        chipScenes.push(scene);
     }
-});
+    return chip3dPromise;
+}
 
-window.addEventListener('pagehide', event => {
-    // A back/forward-cache visit must keep its scenes usable on return.
-    if (!event.persisted) {
-        chipScenes.forEach(scene => scene.dispose());
-        if (sharedRenderer) {
-            sharedRenderer.dispose();
-            sharedRenderer.forceContextLoss();
-        }
-    }
-});
-
-// Pre-render chips for the 2D bus diagram (Short Board 250469 layout)
-(async () => {
-    const simulatorChips = {
-        'CPU_6510': C64_CHIPS.CPU_6510,
-        'VIC_6569': C64_CHIPS.VIC_6569,
-        'SID_6581': C64_CHIPS.SID_6581,
-        'CIA_6526': C64_CHIPS.CIA_6526,
-        'MMU': C64_CHIPS.MMU,           // Replaces PLA on Short Board
-        'RAM_4464': C64_CHIPS.RAM_4464, // 4464 chips at U9/U10
-        'ROM_COMBINED': C64_CHIPS.ROM_COMBINED,  // BASIC + KERNAL 251913-01
-        'CHAROM': C64_CHIPS.CHAROM      // Character ROM 901225-01
-    };
-
-    // Seen from above, like the board photo, so the part numbers read
-    // and the chips fit the diagram's rows. Large renders stay sharp on
-    // high-density screens; hardware.js trims the margin around each chip.
+// Pre-render chips for the 2D bus diagram (Short Board 250469 layout).
+// Seen from above, like the board photo, so the part numbers read and the
+// chips fit the diagram's rows; hardware.js trims the margin around each chip.
+async function renderSimulatorChips({ renderChipToImage, C64_CHIPS }) {
     const chipImagesForSimulator = {};
-    for (const [key, config] of Object.entries(simulatorChips)) {
+    for (const key of SIMULATOR_CHIP_KEYS) {
+        const config = C64_CHIPS[key];
+        if (!config) continue;
         try {
             chipImagesForSimulator[key] = await renderChipToImage({
                 textureOptions: config.textureOptions,
@@ -85,8 +74,63 @@ window.addEventListener('pagehide', event => {
         }
     }
 
-    // Pass rendered images to the hardware.js simulation
     if (window.setChipImages) {
         window.setChipImages(chipImagesForSimulator);
     }
-})();
+}
+
+function mountChipCard(containerId, container) {
+    if (mountedIds.has(containerId)) return;
+    mountedIds.add(containerId);
+    const chipKey = CHIP_CONFIG_KEYS[containerId];
+    loadChip3D()
+        .then(({ initChip3DScene, C64_CHIPS }) => {
+            const config = C64_CHIPS[chipKey];
+            if (!config) return;
+            const scene = initChip3DScene(container, {
+                textureOptions: config.textureOptions,
+                chipOptions: config.chipOptions,
+                autoRotate: true,
+                autoRotateSpeed: 0.5,
+                cameraPosition: { x: 1.2, y: 1.0, z: 1.5 },
+                sharedRenderer
+            });
+            chipScenes.push(scene);
+        })
+        .catch(error => {
+            mountedIds.delete(containerId);
+            console.warn(`Could not load 3D chip ${containerId}:`, error);
+        });
+}
+
+const containers = Object.keys(CHIP_CONFIG_KEYS)
+    .map(id => [id, document.getElementById(id)])
+    .filter(([, el]) => el);
+
+if (containers.length) {
+    if (typeof IntersectionObserver !== 'undefined') {
+        const idByElement = new Map(containers.map(([id, el]) => [el, id]));
+        const observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                observer.unobserve(entry.target);
+                const id = idByElement.get(entry.target);
+                if (id) mountChipCard(id, entry.target);
+            }
+        }, { rootMargin: '200px' });
+        for (const [, el] of containers) observer.observe(el);
+    } else {
+        for (const [id, el] of containers) mountChipCard(id, el);
+    }
+}
+
+window.addEventListener('pagehide', event => {
+    // A back/forward-cache visit must keep its scenes usable on return.
+    if (!event.persisted) {
+        chipScenes.forEach(scene => scene.dispose());
+        if (sharedRenderer) {
+            sharedRenderer.dispose();
+            sharedRenderer.forceContextLoss();
+        }
+    }
+});

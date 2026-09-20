@@ -4,9 +4,37 @@
 {% block description %}Explore the Commodore 64 memory map. See how 64 KB of RAM, the BASIC and KERNAL ROMs, and the VIC-II, SID and CIA registers are banked into the 6510’s address space.{% endblock %}
 {% block heading %}Commodore 64 Memory Map{% endblock %}
 
+{% block extra_head %}
+<link rel="preload" as="fetch" href="{{ url_for('static', filename='js/memmap-data.json', v=ASSET_VERSION) }}" crossorigin>
+{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "@id": "{{ canonical_url_for('memmap') }}#app",
+    "name": "Commodore 64 Memory Map & Banking Explorer",
+    "url": "{{ canonical_url_for('memmap') }}",
+    "description": "Explore the Commodore 64 memory map. See how 64 KB of RAM, the BASIC and KERNAL ROMs, and the VIC-II, SID and CIA registers are banked into the 6510's address space.",
+    "applicationCategory": "EducationalApplication",
+    "operatingSystem": "Any (Web Browser)",
+    "isAccessibleForFree": true,
+    "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+    },
+    "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+    "author": { "@id": "https://zacwalk.com/#zac" }
+}
+</script>
+{% endblock %}
+
 {% block content %}
 <!-- Workspace: Two-panel layout -->
-<div class="workspace memmap-workspace">
+<div class="workspace memmap-workspace"
+     data-memmap-data="{{ url_for('static', filename='js/memmap-data.json', v=ASSET_VERSION) }}">
     <!-- Left Panel: Banking Controls -->
     <div class="workspace-primary">
         <div class="panel-content">
@@ -219,5 +247,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/memmap.js', v=ASSET_VERSION) }}"></script>
+<script defer src="{{ url_for('static', filename='js/memmap.js', v=ASSET_VERSION) }}"></script>
 {% endblock %}

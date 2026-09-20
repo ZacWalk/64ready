@@ -8,6 +8,21 @@
 {{ site_menu.cards_css() }}
 {% endblock %}
 
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "AboutPage",
+    "@id": "{{ canonical_url_for('about') }}#webpage",
+    "name": "About 64Ready",
+    "url": "{{ canonical_url_for('about') }}",
+    "description": "About 64Ready: a free Commodore 64 emulator and programming lab for BASIC, 6502 assembly, games, hardware exploration and SID music.",
+    "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+    "author": { "@id": "https://zacwalk.com/#zac" }
+}
+</script>
+{% endblock %}
+
 {% block content %}
 <div class="info-section-below about-page">
     <header class="guide-heading story-intro">
@@ -22,7 +37,7 @@
         <section class="info-column" data-reading="panel">
             <h3>Inside the machine</h3>
             <p>The <a href="{{ url_for('index') }}">emulator</a> runs <a href="{{ url_for('index') }}#basic">BASIC</a>,
-                <a href="{{ url_for('index') }}#asm">6502 assembly</a> and <a href="{{ url_for('index') }}#games">games</a>
+                <a href="{{ url_for('asm') }}">6502 assembly</a> and <a href="{{ url_for('games') }}">games</a>
                 whose source you can change, and <a href="{{ url_for('index') }}#load">loads your own disks</a>.
                 Then watch the chips talk over the <a href="{{ url_for('hardware') }}">system bus</a>.
                 The <a href="{{ url_for('sid') }}">SID player</a> and <a href="{{ url_for('memmap') }}">memory map</a>

@@ -5,6 +5,14 @@
 {% block heading %}Commodore 64 SID Sound Chip Player{% endblock %}
 
 {% block extra_head %}
+<link rel="preconnect" href="https://unpkg.com" crossorigin>
+<link rel="modulepreload" href="{{ url_for('static', filename='js/sid-page.js', v=ASSET_VERSION) }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid-player.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/voice.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/filter.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/psid-driver.js') }}">
 <script type="importmap" nonce="{{ csp_nonce() }}">
     {
         "imports": {
@@ -12,6 +20,29 @@
             "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
         }
     }
+</script>
+{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "@id": "{{ canonical_url_for('sid') }}#app",
+    "name": "Online SID Player & C64 Sound Chip Explorer",
+    "url": "{{ canonical_url_for('sid') }}",
+    "description": "Play classic SID tunes in the browser and explore the MOS 6581/8580 sound chip. Voice, envelope and filter visualisation with a built-in SID music player.",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "Any (Web Browser)",
+    "isAccessibleForFree": true,
+    "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+    },
+    "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+    "author": { "@id": "https://zacwalk.com/#zac" }
+}
 </script>
 {% endblock %}
 
@@ -194,7 +225,7 @@
             <p>The MOS 6581 and 8580 Sound Interface Devices are synthesisers on a single chip.
                 Bob Yannes designed the original SID and later founded Ensoniq.</p>
         </div>
-        <div id="sid-3d-container-mini"></div>
+        <div id="sid-3d-container-mini" data-mos-logo="{{ url_for('static', filename='mos.png', v=ASSET_VERSION) }}"></div>
     </header>
     <div class="info-columns" data-reading="grid">
         <div class="info-column" data-reading="panel">

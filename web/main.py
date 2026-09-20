@@ -19,8 +19,7 @@ from flask import (
     Response,
     make_response,
 )
-from google.oauth2 import id_token
-from google.auth.transport import requests as google_requests
+from markupsafe import Markup
 from werkzeug.exceptions import HTTPException
 
 app = Flask(__name__)
@@ -54,8 +53,9 @@ def _build_csp():
     nonce = getattr(g, "csp_nonce", None)
     script_src = ["'self'"]
     if nonce:
-        # hardware.html and sid.html use a nonced import map for Three.js.
         script_src.append(f"'nonce-{nonce}'")
+    if request.endpoint in {"hardware", "sid"}:
+        # hardware.html and sid.html load Three.js via a nonced import map.
         script_src.append("https://unpkg.com")
     if request.endpoint == "sid":
         # sid-player.js registers its AudioWorklet processor from a Blob URL.
@@ -102,6 +102,16 @@ def _security_headers(response):
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
+    if request.path == "/health" or request.path.startswith("/auth/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    elif response.status_code == 200 and response.mimetype == "text/html":
+        if session.get("user_email"):
+            response.headers.setdefault("Cache-Control", "private, no-store")
+        else:
+            response.headers.setdefault(
+                "Cache-Control",
+                "public, max-age=300, stale-while-revalidate=3600",
+            )
     return response
 
 
@@ -205,6 +215,21 @@ def inject_user():
     }
 
 
+def __getattr__(name):
+    """Lazily expose Google auth modules so cold starts skip importing them."""
+    if name == "id_token":
+        from google.oauth2 import id_token as _id_token
+
+        globals()["id_token"] = _id_token
+        return _id_token
+    if name == "google_requests":
+        from google.auth.transport import requests as _google_requests
+
+        globals()["google_requests"] = _google_requests
+        return _google_requests
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 @app.route("/auth/google", methods=["POST"])
 def google_auth():
     """Handle Google Sign-In callback."""
@@ -221,9 +246,20 @@ def google_auth():
     if not token:
         abort(400, "Google sign-in sent no credential. Try signing in again.")
 
+    token_module = globals().get("id_token")
+    if token_module is None:
+        from google.oauth2 import id_token as token_module
+
+        globals()["id_token"] = token_module
+    requests_module = globals().get("google_requests")
+    if requests_module is None:
+        from google.auth.transport import requests as requests_module
+
+        globals()["google_requests"] = requests_module
+
     try:
-        idinfo = id_token.verify_oauth2_token(
-            token, google_requests.Request(), GOOGLE_CLIENT_ID
+        idinfo = token_module.verify_oauth2_token(
+            token, requests_module.Request(), GOOGLE_CLIENT_ID
         )
 
         # Wipe any pre-login state (e.g. CSRF token of an unauth'd visitor)
@@ -335,7 +371,40 @@ def _by_category(examples):
     groups = {}
     for example in examples:
         groups.setdefault(example["category"], []).append(example)
-    return list(groups.items())
+    return tuple((category, tuple(items)) for category, items in groups.items())
+
+
+@functools.lru_cache(maxsize=None)
+def _grouped_library(folder):
+    """Memoized category groupings for static/<folder>/index.json."""
+    return _by_category(_load_library(folder))
+
+
+@functools.lru_cache(maxsize=1)
+def _emulator_library_bundle():
+    """Memoized libraries, category groups, and pre-serialized JSON for emulator.html."""
+    libraries = {
+        name: _load_library(folder) for name, folder in LIBRARY_FOLDERS.items()
+    }
+    grouped = {
+        name: _grouped_library(folder) for name, folder in LIBRARY_FOLDERS.items()
+    }
+    raw_json = (
+        json.dumps(libraries)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("'", "\\u0027")
+    )
+    return libraries, grouped, Markup(raw_json)
+
+
+@functools.lru_cache(maxsize=1)
+def _load_emulator_boot_js():
+    """Read the tiny first-paint bootstrap script once for nonced inlining."""
+    boot_path = os.path.join(app.static_folder, "js", "lab", "emulator-boot.js")
+    with open(boot_path, encoding="utf-8") as f:
+        return Markup(f.read().strip())
 
 
 # Additional crawlable entry points included in sitemap.xml (not repeated in
@@ -390,18 +459,20 @@ EMULATOR_PAGE_META = {
 def _render_emulator(mode, *, meta_key=None):
     if mode not in EMULATOR_MODES:
         mode = "basic"
-    libraries = {
-        name: _load_library(folder) for name, folder in LIBRARY_FOLDERS.items()
-    }
-    meta = EMULATOR_PAGE_META.get(meta_key or mode, EMULATOR_PAGE_META["basic"])
+    libraries, grouped, libraries_json = _emulator_library_bundle()
+    page_kind = meta_key or (mode if mode in EMULATOR_PAGE_META else "basic")
+    meta = EMULATOR_PAGE_META.get(page_kind, EMULATOR_PAGE_META["basic"])
     return render_template(
         "emulator.html",
         initial_mode=mode,
+        page_kind=page_kind,
         page_title=meta["title"],
         page_description=meta["description"],
         page_heading=meta["heading"],
         libraries=libraries,
-        grouped={name: _by_category(items) for name, items in libraries.items()},
+        libraries_json=libraries_json,
+        grouped=grouped,
+        emulator_boot_js=_load_emulator_boot_js(),
     )
 
 
@@ -494,7 +565,9 @@ def http_error(error):
 @app.route("/health")
 def health():
     """Lightweight health check endpoint."""
-    return Response("ok", status=200, mimetype="text/plain")
+    response = Response("ok", status=200, mimetype="text/plain")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/robots.txt")
@@ -509,7 +582,10 @@ def robots_txt():
         "\n"
         f"Sitemap: {sitemap_url}\n"
     )
-    return Response(body, mimetype="text/plain")
+    response = Response(body, mimetype="text/plain")
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    response.add_etag()
+    return response.make_conditional(request)
 
 
 @app.route("/sitemap.xml")
@@ -527,7 +603,9 @@ def sitemap_xml():
     xml = render_template("sitemap.xml", urls=urls)
     response = make_response(xml)
     response.headers["Content-Type"] = "application/xml"
-    return response
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    response.add_etag()
+    return response.make_conditional(request)
 
 
 if __name__ == "__main__":

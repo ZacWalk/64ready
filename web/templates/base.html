@@ -19,7 +19,6 @@
     {% endfor %}
     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icons/favicon-180.png', v=ASSET_VERSION) }}">
     <meta name="author" content="Zac Walker">
-    <meta name="keywords" content="Commodore 64, C64, 6502, 6510, BASIC, assembly, SID, VIC-II, retro computing, emulator, 8-bit">
     {% block indexing %}<link rel="canonical" href="{{ canonical_url }}">{% endblock %}
 
     <!-- Open Graph -->
@@ -27,9 +26,13 @@
     <meta property="og:site_name" content="64Ready">
     <meta property="og:title" content="{{ page_title }}">
     <meta property="og:description" content="{{ page_description }}">
-    <meta property="og:url" content="{{ canonical_url }}">
+    {% block og_url %}<meta property="og:url" content="{{ canonical_url }}">{% endblock %}
     <meta property="og:image" content="{{ og_image }}">
-    <meta property="og:locale" content="en_US">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:alt" content="64Ready — Commodore 64 emulator and programming lab">
+    <meta property="og:locale" content="en_GB">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
@@ -45,25 +48,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Michroma&family=Press+Start+2P&display=swap" rel="stylesheet">
 
-    <!-- Structured data: WebSite -->
-    <script type="application/ld+json">
-    {
-        "@context": "https://schema.org",
-        "@type": "WebSite",
-        "@id": "{{ canonical_url_for('index') }}#website",
-        "name": "64Ready",
-        "alternateName": "64 Ready",
-        "url": "{{ canonical_url_for('index') }}",
-        "description": "Learn about the Commodore 64 by coding in BASIC and 6502 assembler.",
-        "inLanguage": "en",
-        "author": {
-            "@type": "Person",
-            "@id": "https://zacwalk.com/#zac",
-            "name": "Zac Walker",
-            "url": "https://zacwalk.com/"
-        }
-    }
-    </script>
+    {% block structured_data %}{% endblock %}
 
     {% if google_client_id %}
     <script src="https://accounts.google.com/gsi/client" async defer></script>

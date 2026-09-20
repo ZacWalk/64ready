@@ -384,8 +384,8 @@ body {
    the panel's cyan title and the readings stay the loudest things there. */
 .control-group h3,
 .selector-label,
-.shelf h3,
-.machine-settings h3,
+.shelf h2,
+.machine-settings h2,
 .program-view h4,
 .filter-header,
 .register-header {
@@ -467,6 +467,12 @@ body {
 .info-column > :is(h3, h4) {
     color: var(--ui-text);
     font-size: 1.1rem;
+}
+
+.game-catalogue-style {
+    color: var(--ui-text-dim);
+    font-size: 0.85rem;
+    font-weight: normal;
 }
 
 .info-column strong, .info-column h5 {
@@ -1796,7 +1802,7 @@ kbd {
     border-bottom: 1px solid var(--ui-line-soft);
 }
 
-.media-card-header h3 {
+.media-card-header h2 {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1878,8 +1884,8 @@ kbd {
     font-size: 0.72rem;
 }
 
-.shelf h3,
-.machine-settings h3 {
+.shelf h2,
+.machine-settings h2 {
     margin-bottom: 6px;
 }
 

@@ -41,10 +41,21 @@ def test_public_pages_render_with_shared_navigation(client, path):
 def test_64ready_pages_have_descriptive_titles_and_consistent_metadata(client):
     titles = {
         "/": "Commodore 64 Emulator Online: BASIC, 6502, Games & Disks | 64Ready",
+        "/asm": "6502 Assembler & Debugger · Commodore 64 Emulator Online | 64Ready",
+        "/games": "C64 Games with Source · Commodore 64 Emulator Online | 64Ready",
         "/hardware": "Commodore 64 Hardware & Bus Simulator | 64Ready",
         "/memmap": "Commodore 64 Memory Map & Banking Explorer | 64Ready",
         "/sid": "Online SID Player & C64 Sound Chip Explorer | 64Ready",
         "/about": "About the C64 Emulator & Programming Lab | 64Ready",
+    }
+    expected_types = {
+        "/": {"WebSite", "WebApplication"},
+        "/asm": {"WebApplication"},
+        "/games": {"ItemList"},
+        "/hardware": {"WebApplication"},
+        "/memmap": {"WebApplication"},
+        "/sid": {"WebApplication"},
+        "/about": {"AboutPage"},
     }
     for path, title in titles.items():
         response = client.get(path, base_url="https://64ready.com")
@@ -55,14 +66,38 @@ def test_64ready_pages_have_descriptive_titles_and_consistent_metadata(client):
         assert f'rel="canonical" href="https://64ready.com{path}"' in html
         assert f'property="og:url" content="https://64ready.com{path}"' in html
         assert 'property="og:site_name" content="64Ready"' in html
+        assert 'property="og:locale" content="en_GB"' in html
+        assert 'property="og:image:width" content="1200"' in html
+        assert 'property="og:image:height" content="630"' in html
+        assert 'property="og:image:type" content="image/png"' in html
+        assert 'property="og:image:alt"' in html
+        assert 'name="keywords"' not in html
         assert "Turbo8bit" not in html
         structured = re.search(
             r'<script type="application/ld\+json">\s*(.*?)\s*</script>', html, re.S
         )
-        assert structured is not None
-        website = json.loads(structured.group(1))
-        assert website["name"] == "64Ready"
-        assert website["url"] == "https://64ready.com/"
+        assert structured is not None, path
+        data = json.loads(structured.group(1))
+        nodes = data["@graph"] if "@graph" in data else [data]
+        assert {node["@type"] for node in nodes} == expected_types[path], path
+        if path == "/":
+            website = next(node for node in nodes if node["@type"] == "WebSite")
+            assert website["@id"] == "https://64ready.com/#website"
+            assert website["name"] == "64Ready"
+            assert website["url"] == "https://64ready.com/"
+            assert website["author"]["@id"] == "https://zacwalk.com/#zac"
+        elif path == "/games":
+            assert data["isPartOf"]["@id"] == "https://64ready.com/#website"
+            items = data["itemListElement"]
+            assert len(items) == len(library("games"))
+            assert all(item["item"]["@type"] == "VideoGame" for item in items)
+            assert all(
+                item["item"]["author"]["@id"] == "https://zacwalk.com/#zac"
+                for item in items
+            )
+        else:
+            assert data["isPartOf"]["@id"] == "https://64ready.com/#website"
+            assert data["author"]["@id"] == "https://zacwalk.com/#zac"
 
 
 @pytest.mark.parametrize(
@@ -185,6 +220,8 @@ def test_a_missing_page_is_a_404_in_the_site_layout(client):
     # Kept out of search results, and no claim to be the canonical page.
     assert '<meta name="robots" content="noindex">' in text
     assert 'rel="canonical"' not in text
+    assert 'property="og:url"' not in text
+    assert "application/ld+json" not in text
     # The C64's own words, the name cut to a C64 file name's 16 characters.
     assert 'LOAD"A-VERY-LONG-PAGE",8' in text
     assert "?FILE NOT FOUND  ERROR" in text
@@ -374,18 +411,23 @@ def test_csp_header_and_no_executable_inline_scripts(client, monkeypatch, path):
         if "src" in script:
             continue
         script_type = script.get("type", "")
-        assert script_type in {
-            "application/ld+json",
-            "application/json",
-            "importmap",
-        }, (
-            path,
-            script,
-        )
+        if script_type in {"application/ld+json", "application/json"}:
+            continue
+        nonce = script.get("nonce")
+        assert nonce and f"'nonce-{nonce}'" in csp["script-src"], (path, script)
         if script_type == "importmap":
-            nonce = script.get("nonce")
-            assert nonce and f"'nonce-{nonce}'" in csp["script-src"], path
             assert "https://unpkg.com" in csp["script-src"], path
+        else:
+            # Only the nonced emulator first-paint bootstrap is an inline script.
+            assert script_type == "" and path in {"/", "/asm", "/games"}, (
+                path,
+                script,
+            )
+
+    if path in {"/hardware", "/sid"}:
+        assert "https://unpkg.com" in csp["script-src"], path
+    else:
+        assert "https://unpkg.com" not in csp["script-src"], path
 
     if path == "/sid":
         assert "blob:" in csp["script-src"]
@@ -415,7 +457,8 @@ def test_extracted_page_scripts_and_webp_motherboard_asset(client):
     assert "/static/js/sid-chip3d.js" in sid_html
 
     emu_html = client.get("/").get_data(as_text=True)
-    assert "/static/js/lab/emulator-boot.js" in emu_html
+    assert "/static/js/lab/emulator-boot.js" not in emu_html
+    assert re.search(r'<script nonce="[^"]+">.*?emulator\.dataset\.mode', emu_html, re.S)
 
 
 @pytest.mark.parametrize(
@@ -552,3 +595,67 @@ def test_games_mode_offers_downloadable_d64_disk(client):
     response = client.get(disk_url)
     assert response.status_code == 200
     assert len(response.data) == 174848
+
+
+def test_cache_control_and_etag_headers(client):
+    for path in ("/robots.txt", "/sitemap.xml"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert res.headers["Cache-Control"] == "public, max-age=3600"
+        etag = res.headers.get("ETag")
+        assert etag, path
+        not_modified = client.get(path, headers={"If-None-Match": etag})
+        assert not_modified.status_code == 304
+
+    assert client.get("/health").headers["Cache-Control"] == "no-store"
+    assert client.get("/auth/google").headers["Cache-Control"] == "no-store"
+
+    anon = client.get("/")
+    assert (
+        anon.headers["Cache-Control"]
+        == "public, max-age=300, stale-while-revalidate=3600"
+    )
+    with client.session_transaction() as session:
+        session["user_email"] = "coder@example.test"
+    signed_in = client.get("/")
+    assert signed_in.headers["Cache-Control"] == "private, no-store"
+
+
+def test_emulator_entry_pages_have_distinct_guides_cross_links_and_headings(client):
+    about_html = client.get("/about").get_data(as_text=True)
+    assert 'href="/asm"' in about_html
+    assert 'href="/games"' in about_html
+    assert 'href="/#asm"' not in about_html
+    assert 'href="/#games"' not in about_html
+
+    home_html = client.get("/").get_data(as_text=True)
+    assert 'class="info-section-below emulator-info"' in home_html
+    assert 'href="/asm"' in home_html
+    assert 'href="/games"' in home_html
+    # No heading level skip from <h1> to <h3> on emulator.html.
+    headings = re.findall(r"<h([1-6])\b", home_html)
+    assert headings[0] == "1"
+    for prev, curr in zip(headings, headings[1:]):
+        assert int(curr) <= int(prev) + 1, headings
+
+    asm_html = client.get("/asm").get_data(as_text=True)
+    assert "6502 assembler &amp; debugger for the Commodore 64" in asm_html
+    assert 'href="/games"' in asm_html
+
+    games_html = client.get("/games").get_data(as_text=True)
+    assert "Commodore 64 games with 6502 assembly source" in games_html
+    assert 'href="/asm"' in games_html
+    for game in library("games"):
+        assert game["title"] in games_html
+        assert game["controls"] in games_html
+
+
+def test_memmap_preloads_versioned_json_and_defers_script(client, monkeypatch):
+    monkeypatch.setenv("GAE_VERSION", "cwv-test")
+    html = client.get("/memmap").get_data(as_text=True)
+    assert (
+        '<link rel="preload" as="fetch" href="/static/js/memmap-data.json?v=cwv-test" crossorigin>'
+        in html
+    )
+    assert 'data-memmap-data="/static/js/memmap-data.json?v=cwv-test"' in html
+    assert '<script defer src="/static/js/memmap.js?v=cwv-test"></script>' in html

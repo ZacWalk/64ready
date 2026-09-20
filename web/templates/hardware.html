@@ -5,6 +5,12 @@
 {% block heading %}Commodore 64 Hardware and Bus Simulator{% endblock %}
 
 {% block extra_head %}
+<link rel="preconnect" href="https://unpkg.com" crossorigin>
+<link rel="modulepreload" href="{{ url_for('static', filename='js/hardware.js', v=ASSET_VERSION) }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/bus-trace.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/mos6510.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/roms.js') }}">
 <script type="importmap" nonce="{{ csp_nonce() }}">
     {
         "imports": {
@@ -12,6 +18,29 @@
             "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
         }
     }
+</script>
+{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "@id": "{{ canonical_url_for('hardware') }}#app",
+    "name": "Commodore 64 Hardware & Bus Simulator",
+    "url": "{{ canonical_url_for('hardware') }}",
+    "description": "Explore the Commodore 64 motherboard and bus architecture. An interactive diagram of the 6510 CPU, VIC-II, SID, CIA chips and memory.",
+    "applicationCategory": "EducationalApplication",
+    "operatingSystem": "Any (Web Browser)",
+    "isAccessibleForFree": true,
+    "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+    },
+    "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+    "author": { "@id": "https://zacwalk.com/#zac" }
+}
 </script>
 {% endblock %}
 
@@ -100,13 +129,14 @@
 </div>
 
 <!-- Information Section Below -->
-<section class="info-section-below hardware-info" aria-labelledby="hardware-guide">
+<section class="info-section-below hardware-info" aria-labelledby="hardware-guide"
+         data-mos-logo="{{ url_for('static', filename='mos.png', v=ASSET_VERSION) }}">
     <header class="guide-heading">
         <h2 id="hardware-guide">Commodore 64 hardware</h2>
         <p>Locate the chips on the C64C motherboard, then use the reference below to see what each one does.</p>
     </header>
     <div class="motherboard-image-container">
-            <img src="{{ url_for('static', filename='C64Cmotherboard.annotated.webp') }}"
+            <img src="{{ url_for('static', filename='C64Cmotherboard.annotated.webp', v=ASSET_VERSION) }}"
                  alt="The C64C motherboard, with each chip labelled"
                  class="motherboard-image"
                  width="2048" height="730" loading="lazy" decoding="async">

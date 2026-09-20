@@ -29,7 +29,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // The only brand mark we ship artwork for; other brands render as text.
-const LOGO_IMAGE = '/static/mos.png';
+const LOGO_IMAGE = (typeof document !== 'undefined' && document.querySelector?.('[data-mos-logo]')?.dataset?.mosLogo)
+    || '/static/mos.png';
 
 // Create a single offscreen WebGLRenderer that multiple chip scenes and
 // renderChipToImage() calls can share, keeping a page with 9+ chips down to

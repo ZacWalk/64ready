@@ -11,6 +11,127 @@
 {% block description %}{{ page_description }}{% endblock %}
 {% block heading %}{{ page_heading }}{% endblock %}
 
+{% block extra_head %}
+<link rel="modulepreload" href="{{ url_for('static', filename='js/lab/emulator-page.js', v=ASSET_VERSION) }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/emulator.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/mos6510.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/roms.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/vic-ii.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/virtual-drive.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/lab/mode-router.js') }}">
+{% if initial_mode == 'basic' %}
+<link rel="modulepreload" href="{{ url_for('static', filename='js/lab/basic-mode.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/editor.js') }}">
+{% elif initial_mode in ('asm', 'games') %}
+<link rel="modulepreload" href="{{ url_for('static', filename='js/lab/asm-mode.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/editor.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/assembler.js') }}">
+{% elif initial_mode == 'load' %}
+<link rel="modulepreload" href="{{ url_for('static', filename='js/lab/load-mode.js') }}">
+{% endif %}
+{% endblock %}
+
+{% block structured_data %}
+{% if page_kind == 'basic' %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@graph": [
+        {
+            "@type": "WebSite",
+            "@id": "{{ canonical_url_for('index') }}#website",
+            "name": "64Ready",
+            "alternateName": "64 Ready",
+            "url": "{{ canonical_url_for('index') }}",
+            "description": "Learn about the Commodore 64 by coding in BASIC and 6502 assembler.",
+            "inLanguage": "en-GB",
+            "author": {
+                "@type": "Person",
+                "@id": "https://zacwalk.com/#zac",
+                "name": "Zac Walker",
+                "url": "https://zacwalk.com/"
+            }
+        },
+        {
+            "@type": "WebApplication",
+            "@id": "{{ canonical_url_for('index') }}#app",
+            "name": "64Ready Commodore 64 Emulator",
+            "url": "{{ canonical_url_for('index') }}",
+            "description": {{ page_description | tojson }},
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Any (Web Browser)",
+            "browserRequirements": "Requires JavaScript and HTML5 Canvas",
+            "isAccessibleForFree": true,
+            "offers": {
+                "@type": "Offer",
+                "price": "0",
+                "priceCurrency": "USD"
+            },
+            "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+            "author": { "@id": "https://zacwalk.com/#zac" }
+        }
+    ]
+}
+</script>
+{% elif page_kind == 'asm' %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "@id": "{{ canonical_url_for('asm') }}#app",
+    "name": "64Ready 6502 Assembler & Debugger",
+    "url": "{{ canonical_url_for('asm') }}",
+    "description": {{ page_description | tojson }},
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Any (Web Browser)",
+    "browserRequirements": "Requires JavaScript and HTML5 Canvas",
+    "isAccessibleForFree": true,
+    "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+    },
+    "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+    "author": { "@id": "https://zacwalk.com/#zac" }
+}
+</script>
+{% elif page_kind == 'games' %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    "@id": "{{ canonical_url_for('games') }}#games-list",
+    "name": "Commodore 64 Games with 6502 Assembly Source",
+    "url": "{{ canonical_url_for('games') }}",
+    "description": {{ page_description | tojson }},
+    "numberOfItems": {{ libraries.games | length }},
+    "isPartOf": { "@id": "{{ canonical_url_for('index') }}#website" },
+    "itemListElement": [
+        {% for game in libraries.games %}
+        {
+            "@type": "ListItem",
+            "position": {{ loop.index }},
+            "item": {
+                "@type": "VideoGame",
+                "name": {{ game.title | tojson }},
+                "description": {{ game.summary | tojson }},
+                "genre": {{ game.style | tojson }},
+                "url": {{ (canonical_url_for('games') ~ '#games=' ~ game.id) | tojson }},
+                "gamePlatform": ["Commodore 64", "Web Browser"],
+                "playMode": "SinglePlayer",
+                "isAccessibleForFree": true,
+                "author": { "@id": "https://zacwalk.com/#zac" }
+            }
+        }{% if not loop.last %},{% endif %}
+        {% endfor %}
+    ]
+}
+</script>
+{% endif %}
+{% endblock %}
+
 {% macro sample_options(groups) %}
 {% for category, items in groups %}
 <optgroup label="{{ category }}">
@@ -27,9 +148,11 @@
      data-basic-base="{{ url_for('static', filename='basic/') }}"
      data-asm-base="{{ url_for('static', filename='assembly/') }}"
      data-games-base="{{ url_for('static', filename='games/') }}"
+     data-asset-version="{{ ASSET_VERSION }}"
+     data-worklet-url="{{ url_for('static', filename='js/emulator/audio-worklet.js', v=ASSET_VERSION) }}"
      data-demo-disk="{{ url_for('static', filename='disks/64ready.d64', v=ASSET_VERSION) }}"
      data-address-help="{{ url_for('static', filename='js/lab/address-help.json', v=ASSET_VERSION) }}">
-    <script type="application/json" id="emulatorLibraries">{{ libraries | tojson }}</script>
+    <script type="application/json" id="emulatorLibraries">{{ libraries_json }}</script>
 
     <!-- The machine: always here, whatever the mode -->
     <section class="emu-machine" id="lab-screen" tabindex="-1" aria-label="The Commodore 64">
@@ -52,7 +175,7 @@
             </div>
         </div>
         <div class="screen-frame" id="screenFrame" data-monitor="basic">
-            <script src="{{ url_for('static', filename='js/lab/emulator-boot.js', v=ASSET_VERSION) }}"></script>
+            <script nonce="{{ csp_nonce() }}">{{ emulator_boot_js }}</script>
             {# The stage is the 4:3 picture; the frame is what goes full screen. #}
             <div class="screen-stage">
                 <canvas id="screen" width="384" height="272" tabindex="0"
@@ -284,7 +407,7 @@
 
             <section class="media-card drive-card" id="driveCard" hidden aria-labelledby="driveTitle">
                 <header class="media-card-header">
-                    <h3 id="driveTitle"><span class="drive-led" aria-hidden="true"></span>Drive 8</h3>
+                    <h2 id="driveTitle"><span class="drive-led" aria-hidden="true"></span>Drive 8</h2>
                     <div class="media-actions">
                         <button type="button" data-drive-action="runFirst" class="go"
                                 title="LOAD&quot;*&quot;,8,1 then RUN: what most disks expect">▶ Run first program</button>
@@ -300,7 +423,7 @@
 
             <section class="media-card cart-card" id="cartCard" hidden aria-labelledby="cartTitle">
                 <header class="media-card-header">
-                    <h3 id="cartTitle">Cartridge</h3>
+                    <h2 id="cartTitle">Cartridge</h2>
                     <div class="media-actions">
                         <button type="button" data-cart-action="reset" title="Restart the C64 with the cartridge in">↺ Restart</button>
                         <button type="button" data-cart-action="eject" title="Take the cartridge out and restart">⏏ Eject</button>
@@ -310,13 +433,13 @@
             </section>
 
             <section class="shelf" aria-labelledby="shelfTitle">
-                <h3 id="shelfTitle">Your shelf</h3>
+                <h2 id="shelfTitle">Your shelf</h2>
                 <ul class="shelf-list" id="shelfList"></ul>
                 <p class="media-note" id="shelfNote">Files you open stay here, in this browser, so you can come back to them.</p>
             </section>
 
             <section class="machine-settings" aria-labelledby="machineTitle">
-                <h3 id="machineTitle">Machine</h3>
+                <h2 id="machineTitle">Machine</h2>
                 <div class="setting-row" role="group" aria-label="Video standard">
                     <span class="setting-label" title="PAL machines run at 50 frames a second, NTSC at 60. Changing it restarts the C64.">Video</span>
                     <button type="button" data-video="pal" aria-pressed="true">PAL</button>
@@ -334,6 +457,70 @@
         </div>
     </section>
 </div>
+
+<section class="info-section-below emulator-info" aria-labelledby="emulator-guide">
+{% if page_kind == 'asm' %}
+    <header class="guide-heading">
+        <h2 id="emulator-guide">6502 assembler &amp; debugger for the Commodore 64</h2>
+        <p>Write 6502 machine code in the editor, assemble it straight into C64 RAM, and run or single-step every instruction against live 6510 registers, flags and memory.</p>
+    </header>
+    <div class="info-columns" data-reading="grid">
+        <div class="info-column" data-reading="panel">
+            <h3>Assemble and run</h3>
+            <p>The built-in two-pass 6502 assembler supports labels, expressions, <code>ORG</code>, <code>BYTE</code> and <code>WORD</code>. Press Run to assemble into memory and enter via <code>SYS</code>, or save your program as a <code>.prg</code> file.</p>
+        </div>
+        <div class="info-column" data-reading="panel">
+            <h3>Single-step debugger</h3>
+            <p>Step one instruction at a time, step over KERNAL calls and watch <code>PC</code>, <code>A</code>, <code>X</code>, <code>Y</code>, <code>SP</code>, status flags and a banking-aware 64-byte memory dump. Pair it with the <a href="{{ url_for('memmap') }}">C64 memory map</a> and <a href="{{ url_for('hardware') }}">bus simulator</a>.</p>
+        </div>
+        <div class="info-column" data-reading="panel">
+            <h3>More in the emulator</h3>
+            <p>Switch to the <a href="{{ url_for('index') }}">BASIC V2 emulator</a> for quick experiments and live variable profiling, or study complete 6502 projects in <a href="{{ url_for('games') }}">C64 games with source</a>.</p>
+        </div>
+    </div>
+{% elif page_kind == 'games' %}
+    <header class="guide-heading">
+        <h2 id="emulator-guide">Commodore 64 games with 6502 assembly source</h2>
+        <p>Every game below is written in 6502 assembly, assembles live in your browser and runs on the emulated C64 — and all five are bundled on the downloadable <code>64ready.d64</code> disk. You can also switch to <a href="{{ url_for('index') }}">BASIC V2 mode</a> or the <a href="{{ url_for('asm') }}">6502 assembler and debugger</a>.</p>
+    </header>
+    <div class="info-columns" data-reading="grid">
+        {% for game in libraries.games %}
+        <article class="info-column" data-reading="panel">
+            <h3>{{ game.title }} <span class="game-catalogue-style">({{ game.style }})</span></h3>
+            <p>{{ game.summary }}</p>
+            <p><strong>Controls:</strong> {{ game.controls }}</p>
+            {% if game.highlights %}
+            <ul>
+                {% for item in game.highlights %}
+                <li>{{ item }}</li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+            <p><a href="#games={{ game.id }}">Play {{ game.title }} and inspect its 6502 source</a></p>
+        </article>
+        {% endfor %}
+    </div>
+{% else %}
+    <header class="guide-heading">
+        <h2 id="emulator-guide">Commodore 64 emulator &amp; BASIC V2 lab</h2>
+        <p>64Ready runs a cycle-timed MOS 6510 CPU, VIC-II graphics, MOS 6581/8580 SID sound, dual CIAs and a virtual 1541 disk drive straight in your browser — with step-by-step BASIC V2 listings, live inspection and zero uploads.</p>
+    </header>
+    <div class="info-columns" data-reading="grid">
+        <div class="info-column" data-reading="panel">
+            <h3>BASIC V2 programming</h3>
+            <p>Run numbered listings on a fresh C64 or type direct-mode commands at the <code>READY.</code> prompt. Open the BASIC monitor to watch hot lines, variables and memory pointers live, or check the <a href="{{ url_for('memmap') }}">64 KB memory map</a>.</p>
+        </div>
+        <div class="info-column" data-reading="panel">
+            <h3>6502 assembly &amp; debugger</h3>
+            <p>Move from BASIC to machine code in the <a href="{{ url_for('asm') }}">6502 assembler and debugger</a>: write and assemble code straight into RAM, step instruction by instruction and watch registers and memory change.</p>
+        </div>
+        <div class="info-column" data-reading="panel">
+            <h3>C64 games, disks &amp; hardware</h3>
+            <p>Play and modify five full assembly titles in <a href="{{ url_for('games') }}">C64 games with source</a>, drop your own <code>.d64</code>, <code>.t64</code>, <code>.prg</code> or <code>.crt</code> files on the screen, or explore the <a href="{{ url_for('hardware') }}">hardware bus diagram</a> and <a href="{{ url_for('sid') }}">SID sound chip player</a>.</p>
+        </div>
+    </div>
+{% endif %}
+</section>
 {% endblock %}
 
 {% block extra_scripts %}

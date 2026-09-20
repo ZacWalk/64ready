@@ -35,7 +35,7 @@ def router_context():
     load_js_modules(ctx, ["lab/mode-router.js"], JS_STATIC_DIR)
     ctx.eval(
         r"""
-        function openAt(pathname, search, hash) {
+        function openAt(pathname, search, hash, initialTitle = '') {
             const listeners = {};
             const changes = [];
             const tabs = ['basic', 'asm', 'games', 'load'].map(mode => ({
@@ -44,7 +44,7 @@ def router_context():
                 addEventListener() {}
             }));
             const win = {
-                document: { title: '' },
+                document: { title: initialTitle },
                 location: { pathname, search, hash },
                 history: {
                     replaced: [],
@@ -61,7 +61,7 @@ def router_context():
             };
             const root = { dataset: {}, querySelectorAll: () => tabs };
             const router = new ModeRouter({
-                root, win, titles: { asm: 'ASSEMBLY' },
+                root, win, titles: { basic: 'BASIC', asm: 'ASSEMBLY' },
                 onChange: change => changes.push(change)
             });
             router.start();
@@ -177,3 +177,22 @@ def test_going_to_a_mode_follows_it_like_a_tab_link(router_context):
         })()"""
     )
     assert hash == "load"
+
+
+def test_initial_load_without_mode_fragment_preserves_ssr_title(router_context):
+    result = eval_json(
+        router_context,
+        """(() => {
+            const home = openAt('/', '', '', 'SSR Homepage Title');
+            const initial = home.win.document.title;
+            home.visit('#asm');
+            const afterSwitch = home.win.document.title;
+            const explicit = openAt('/', '', '#basic', 'SSR Homepage Title');
+            return { initial, afterSwitch, explicit: explicit.win.document.title };
+        })()""",
+    )
+    assert result == {
+        "initial": "SSR Homepage Title",
+        "afterSwitch": "ASSEMBLY",
+        "explicit": "BASIC",
+    }

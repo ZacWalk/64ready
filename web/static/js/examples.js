@@ -14,12 +14,20 @@ export class ExampleLibrary {
     //
     // @param {string} indexUrl - URL of the index.json describing the examples
     // @param {string} baseUrl - Directory the example `file` names are relative to
+    // @param {string} [version] - Optional cache-busting query value
     //
-    constructor(indexUrl, baseUrl) {
+    constructor(indexUrl, baseUrl, version = '') {
         this.indexUrl = indexUrl;
         this.baseUrl = baseUrl;
+        this.version = version;
         this.byId = new Map();
         this.selectionId = 0;
+    }
+
+    _withVersion(url) {
+        if (!this.version) return url;
+        const sep = url.includes('?') ? '&' : '?';
+        return `${url}${sep}v=${encodeURIComponent(this.version)}`;
     }
 
     //
@@ -37,7 +45,7 @@ export class ExampleLibrary {
     // @param {HTMLSelectElement} select
     //
     async populate(select) {
-        const response = await fetch(this.indexUrl);
+        const response = await fetch(this._withVersion(this.indexUrl));
         if (!response.ok) {
             throw new Error(`Example index ${this.indexUrl}: HTTP ${response.status}`);
         }
@@ -87,7 +95,7 @@ export class ExampleLibrary {
     async source(id) {
         const example = this.byId.get(id);
         if (!example) throw new Error(`Unknown example '${id}'`);
-        const response = await fetch(this.baseUrl + example.file);
+        const response = await fetch(this._withVersion(this.baseUrl + example.file));
         if (!response.ok) {
             throw new Error(`Example '${id}': HTTP ${response.status}`);
         }

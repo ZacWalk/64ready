@@ -67,21 +67,22 @@ export class ModeRouter {
 
     start() {
         const { location, history } = this.win;
-        const { mode, sample } = parseLocation(location);
-        if (new URLSearchParams(location.search).has('mode')) {
+        const { mode, sample, named } = parseLocation(location);
+        const hasQueryMode = new URLSearchParams(location.search).has('mode');
+        if (hasQueryMode) {
             history.replaceState(null, '', location.pathname + fragmentFor(mode, location.hash));
         }
         this.win.addEventListener('hashchange', () => this.sync());
         this.bindTabKeys();
-        this.apply(mode, sample, true);
+        this.apply(mode, sample, true, named || hasQueryMode);
     }
 
     sync() {
         const { mode, sample } = parseLocation(this.win.location);
-        this.apply(mode, sample, false);
+        this.apply(mode, sample, false, true);
     }
 
-    apply(mode, sample, initial) {
+    apply(mode, sample, initial, updateTitle = true) {
         const changed = mode !== this.mode;
         this.mode = mode;
         this.root.dataset.mode = mode;
@@ -90,7 +91,7 @@ export class ModeRouter {
             tab.setAttribute('aria-selected', String(selected));
             tab.tabIndex = selected ? 0 : -1;
         }
-        if (this.titles[mode]) this.win.document.title = this.titles[mode];
+        if (updateTitle && this.titles[mode]) this.win.document.title = this.titles[mode];
         this.onChange({ mode, sample, changed, initial });
         // The program named in the address has been taken: drop it.
         if (sample !== null) this.forgetSample();
