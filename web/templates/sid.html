@@ -6,13 +6,7 @@
 
 {% block extra_head %}
 <link rel="preconnect" href="https://unpkg.com" crossorigin>
-<link rel="modulepreload" href="{{ url_for('static', filename='js/sid-page.js', v=ASSET_VERSION) }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid-player.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/voice.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/filter.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/psid-driver.js') }}">
+{# The import map comes first: older browsers ignore one that follows a module load. #}
 <script type="importmap" nonce="{{ csp_nonce() }}">
     {
         "imports": {
@@ -21,6 +15,13 @@
         }
     }
 </script>
+<link rel="modulepreload" href="{{ url_for('static', filename='js/sid-page.js', v=ASSET_VERSION) }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid-player.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/sid.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/voice.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/filter.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/psid-driver.js') }}">
 {% endblock %}
 
 {% block structured_data %}

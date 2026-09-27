@@ -320,6 +320,42 @@ def test_c64_punctuation_shift_is_preserved_through_a_short_press(
     assert ctx.eval("emulator.machine.keys.size") == 0
 
 
+@pytest.mark.parametrize("reports_altgraph", [True, False])
+def test_altgr_characters_type_without_ctrl_or_commodore(emulator_ui, reports_altgraph):
+    """Windows sends AltGr as Control and Alt keydowns, then the character."""
+    ctx = emulator_ui
+    ctx.eval(
+        f"""
+        emulator.handleKeyPress(keyEvent('Control', 'ControlLeft'));
+        emulator.handleKeyPress(keyEvent('Alt', 'AltRight'));
+        var at = keyEvent('@', 'KeyQ');
+        if ({json.dumps(reports_altgraph)}) {{
+            at.getModifierState = name => name === 'AltGraph';
+        }} else {{
+            at.ctrlKey = at.altKey = true;
+        }}
+        emulator.handleKeyPress(at);
+        """
+    )
+    assert ctx.eval("Array.from(emulator.machine.keys).join(' ')") == "5,6"
+
+
+def test_ctrl_and_alt_combinations_still_hold_their_keys(emulator_ui):
+    ctx = emulator_ui
+    ctx.eval(
+        """
+        emulator.handleKeyPress(keyEvent('Control', 'ControlLeft'));
+        emulator.handleKeyPress(keyEvent('Alt', 'AltLeft'));
+        var q = keyEvent('q', 'KeyQ');
+        q.ctrlKey = q.altKey = true;
+        emulator.handleKeyPress(q);
+        """
+    )
+    assert ctx.eval("Array.from(emulator.machine.keys).sort().join(' ')") == (
+        "7,2 7,5 7,6"
+    )
+
+
 def test_basic_loading_waits_for_a_real_fresh_boot_prompt(emulator_ui):
     ctx = emulator_ui
     ctx.eval(

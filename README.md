@@ -237,12 +237,14 @@ payload bounds and driver relocation space before replacing the current tune.
 
 **CIA** — Timer A/B on both chips in one-shot and continuous modes, Timer B
 counting Timer A underflows, IRQ from CIA1 and NMI from CIA2 (used by digi
-playback), the 8×8 keyboard matrix scanned in both directions, and two joysticks.
+playback), the time-of-day clocks and their alarms, the 8×8 keyboard matrix
+scanned in both directions, and two joysticks.
 
 **Cartridges** — the CRT container format (CCS64/VICE), with bank switching
 through the `$DE00-$DFFF` I/O window for the common hardware types (Normal,
 Ocean, Action Replay, Final Cartridge III, EasyFlash and others) and EXROM/GAME
-line handling for 8K, 16K and Ultimax modes.
+line handling for 8K, 16K and Ultimax modes. The freezer cartridges have their
+RAM and control registers, but there is no freeze button to press.
 
 **Disk drive** — a 1541 on drive 8, emulated at the KERNAL's serial-bus level:
 `LOAD`, `SAVE`, files, the directory and the command channel work, with the
@@ -269,7 +271,7 @@ and cartridge code are all covered without a browser.
 Some cartridge tests skip unless the matching CRT dump is present locally — CRT
 files live in Cloud Storage rather than in the repo.
 
-Current baseline: **904 passed, 25 skipped, 0 failed** (929 collected), with no
+Current baseline: **962 passed, 25 skipped, 0 failed** (987 collected), with no
 unchecked boolean-return test warnings.
 
 The suite also covers browser-wrapper audio/input/lifecycle behavior using

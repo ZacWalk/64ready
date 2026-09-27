@@ -785,3 +785,293 @@ def test_cartridge_4kb_ultimax_f000_truncated_header_and_warpspeed_reenable(
         "disabled": False,
         "reenabled": True,
     }
+
+
+def cartridge_probe(ctx, body, kind, exrom=0, game=0):
+    """Run body with m, a machine holding a cartridge whose banks differ."""
+    return eval_json(
+        ctx,
+        f"""(() => {{
+            const m = regressionMachine();
+            m.loadCartridge(regressionCRT({kind}, {exrom}, {game}));
+            const lines = () => [m.cartridge.exrom, m.cartridge.game];
+            {body}
+        }})()""",
+    )
+
+
+def test_crt_header_length_of_32_is_read_as_64(machine_context):
+    assert (
+        eval_json(
+            machine_context,
+            """(() => {
+            const crt = regressionCRT(0, 0, 0);
+            new DataView(crt).setUint32(0x10, 0x20);
+            const cartridge = new Cartridge();
+            return [cartridge.load(crt), cartridge.read(0x8000)];
+        })()""",
+        )
+        == [True, 0xA5]
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "register", "off", "on"),
+    [
+        (7, 0xDE00, 0x86, 0x00),  # Fun Play
+        (8, 0xDF00, 0x04, 0x00),  # Super Games
+        (19, 0xDE00, 0x80, 0x00),  # Magic Desk
+    ],
+)
+def test_cartridge_register_switches_the_rom_back_on(
+    machine_context, kind, register, off, on
+):
+    assert (
+        cartridge_probe(
+            machine_context,
+            f"""
+        const seen = [m.read(0x8000)];
+        m.write({register}, {off}); seen.push(m.read(0x8000));
+        m.write({register}, {on}); seen.push(m.read(0x8000));
+        return seen;
+        """,
+            kind,
+        )
+        == [0xA5, 0, 0xA5]
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "register", "lock", "unlock"),
+    [
+        (8, 0xDF00, 0x0C, 0x00),  # Super Games: off and locked
+        (1, 0xDE00, 0x04, 0x00),  # Action Replay: off
+        (3, 0xDFFF, 0xF0, 0x40),  # Final Cartridge III: lines released, hidden
+    ],
+)
+def test_locked_cartridge_register_waits_for_a_reset(
+    machine_context, kind, register, lock, unlock
+):
+    assert (
+        cartridge_probe(
+            machine_context,
+            f"""
+        m.write({register}, {lock});
+        m.write({register}, {unlock});
+        const locked = m.read(0x8000);
+        m.reset();
+        m.write(1, 0x37);
+        return [locked, m.read(0x8000)];
+        """,
+            kind,
+        )
+        == [0, 0xA5]
+    )
+
+
+def test_action_replay_register_sets_lines_bank_and_ram(machine_context):
+    result = cartridge_probe(
+        machine_context,
+        """
+        const seen = {reset: lines()};
+        for (const value of [0x01, 0x02, 0x03]) {
+            m.write(0xDE00, value);
+            seen[value] = lines();
+        }
+        m.write(0xDE00, 0x18);
+        seen.bank = m.cartridge.currentBank;
+        m.write(0xDE00, 0x20);
+        m.write(0x9F05, 0x77);
+        seen.ram = [m.read(0x9F05), m.read(0xDF05), m.ram[0x9F05]];
+        m.write(0xDF06, 0x66);
+        seen.io2 = m.read(0x9F06);
+        m.write(0xDE00, 0x00);
+        seen.rom = [m.read(0x9F05), m.read(0xDF05)];
+        return seen;
+        """,
+        1,
+    )
+    assert result == {
+        "reset": [0, 1],
+        "1": [0, 0],
+        "2": [1, 1],
+        "3": [1, 0],
+        "bank": 3,
+        "ram": [0x77, 0x77, 0x77],
+        "io2": 0x66,
+        "rom": [0xA5, 0xA5],
+    }
+
+
+@pytest.mark.parametrize(("kind", "at_a000"), [(9, 0x77), (1, 0x94)])
+def test_only_atomic_power_puts_its_ram_at_a000(machine_context, kind, at_a000):
+    """An Action Replay given $22 releases the lines, leaving BASIC there."""
+    assert (
+        cartridge_probe(
+            machine_context,
+            """
+            m.write(0xDE00, 0x22);
+            m.write(0xA000, 0x77);
+            return m.read(0xA000);
+            """,
+            kind,
+        )
+        == at_a000
+    )
+
+
+def test_final_cartridge_iii_register_sets_bank_lines_and_nmi(machine_context):
+    result = cartridge_probe(
+        machine_context,
+        """
+        const seen = {reset: lines()};
+        for (const value of [0x42, 0x50, 0x60, 0x70]) {
+            m.write(0xDFFF, value);
+            seen[value] = [m.cartridge.currentBank, ...lines()];
+        }
+        seen.nmi = [m.cia2.nmiLine];
+        m.write(0xDFFF, 0x30); seen.nmi.push(m.cia2.nmiLine);
+        m.write(0xDFFF, 0x70); seen.nmi.push(m.cia2.nmiLine);
+        return seen;
+        """,
+        3,
+    )
+    assert result == {
+        "reset": [0, 0],
+        "66": [2, 0, 0],
+        "80": [0, 1, 0],
+        "96": [0, 0, 1],
+        "112": [0, 1, 1],
+        "nmi": [True, False, True],
+    }
+
+
+TOD_HELPERS = """
+    const m = regressionMachine();
+    const set = (base, h, min, s, t) => {
+        m.write(base + 11, h); m.write(base + 10, min);
+        m.write(base + 9, s); m.write(base + 8, t);
+    };
+    const get = base => [11, 10, 9, 8].map(reg => m.read(base + reg));
+    const tenths = count => {
+        for (let i = 0; i < count; i++) m.advanceHardware(98525);
+    };
+"""
+
+
+@pytest.mark.parametrize("base", [0xDC00, 0xDD00])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ((0x09, 0x59, 0x59, 9), [0x10, 0, 0, 0]),
+        ((0x11, 0x59, 0x59, 9), [0x92, 0, 0, 0]),
+        ((0x91, 0x59, 0x59, 9), [0x12, 0, 0, 0]),
+        ((0x01, 0x09, 0x59, 9), [0x01, 0x10, 0, 0]),
+    ],
+)
+def test_time_of_day_clock_carries_in_bcd(machine_context, base, before, after):
+    result = eval_json(
+        machine_context,
+        f"""(() => {{
+            {TOD_HELPERS}
+            m.write({base} + 14, 0x80);
+            set({base}, ...{json.dumps(before)});
+            tenths(1);
+            return get({base});
+        }})()""",
+    )
+    assert result == after
+
+
+def test_time_of_day_divider_follows_cra_bit_7(machine_context):
+    """PAL mains is 50 Hz: dividing by 6 runs the clock at 5/6 speed."""
+    result = eval_json(
+        machine_context,
+        f"""(() => {{
+            {TOD_HELPERS}
+            m.write(0xDC0E, 0x80);
+            m.write(0xDD0E, 0x00);
+            set(0xDC00, 1, 0, 0, 0);
+            set(0xDD00, 1, 0, 0, 0);
+            tenths(60);
+            return [get(0xDC00), get(0xDD00)];
+        }})()""",
+    )
+    assert result == [[1, 0, 6, 0], [1, 0, 5, 0]]
+
+
+def test_time_of_day_latches_on_hours_and_stops_while_being_set(machine_context):
+    result = eval_json(
+        machine_context,
+        f"""(() => {{
+            {TOD_HELPERS}
+            m.write(0xDC0E, 0x80);
+            set(0xDC00, 1, 0, 0, 0);
+            m.read(0xDC0B);
+            tenths(12);
+            const latched = [m.read(0xDC09), m.read(0xDC08)];
+            const live = [m.read(0xDC09), m.read(0xDC08)];
+            m.write(0xDC0B, 2);
+            tenths(12);
+            const stopped = get(0xDC00);
+            m.write(0xDC08, 0);
+            tenths(3);
+            return {{latched, live, stopped, restarted: get(0xDC00)}};
+        }})()""",
+    )
+    assert result == {
+        "latched": [0, 0],
+        "live": [1, 2],
+        "stopped": [2, 0, 1, 2],
+        "restarted": [2, 0, 1, 3],
+    }
+
+
+def test_time_of_day_alarm_interrupts_on_both_cias(machine_context):
+    result = eval_json(
+        machine_context,
+        f"""(() => {{
+            {TOD_HELPERS}
+            for (const base of [0xDC00, 0xDD00]) {{
+                m.write(base + 14, 0x80);
+                m.write(base + 15, 0x80);
+                set(base, 1, 0, 0, 2);
+                m.write(base + 15, 0);
+                set(base, 1, 0, 0, 0);
+                m.read(base + 13); // Setting the alarm passed through 1:00:00.0
+                m.write(base + 13, 0x84);
+            }}
+            tenths(1);
+            const before = [m.cia1.icrData, m.cia2.nmiLine];
+            tenths(1);
+            return {{before, clock: get(0xDC00), nmiLine: m.cia2.nmiLine,
+                     icr: [m.read(0xDC0D), m.read(0xDD0D)]}};
+        }})()""",
+    )
+    assert result == {
+        "before": [0, True],
+        "clock": [1, 0, 0, 2],
+        "nmiLine": False,
+        "icr": [0x84, 0x84],
+    }
+
+
+def test_moving_the_raster_compare_onto_the_current_line_matches(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            m.write(0xD011, 0x1B);
+            m.write(0xD012, 200);
+            m.advanceHardware(63 * 100);
+            m.write(0xD019, 0xFF);
+            const seen = [];
+            for (const line of [101, 100, 100]) {
+                m.write(0xD012, line);
+                seen.push(m.vic.irqStatus & 1);
+                m.write(0xD019, 0xFF);
+            }
+            return {line: m.vic.lastRasterLine, seen};
+        })()""",
+    )
+    assert result == {"line": 100, "seen": [0, 1, 0]}

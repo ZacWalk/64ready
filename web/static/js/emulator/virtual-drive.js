@@ -165,6 +165,7 @@ export class VirtualDrive {
         this.listenCommand = 0;   // SA_OPEN or SA_DATA while bytes have somewhere to go
         this.talkChannel = 0;
         this.received = [];
+        this.chosen = null;
         this.setError(73);
     }
 
@@ -178,14 +179,28 @@ export class VirtualDrive {
             throw new TypeError('mount() expects a D64Image or a T64Image');
         }
         this.channels.fill(null);
+        this.chosen = null;
         this.image = image;
         this.readOnly = readOnly || !image.writable;
     }
 
     eject() {
         this.channels.fill(null);
+        this.chosen = null;
         this.image = null;
         this.readOnly = false;
+    }
+
+    //
+    // Have the next LOAD of exactly `name` read `entry`, whatever DOS would
+    // make of that name: a comma, a colon, a leading $ or a wildcard in it
+    // would otherwise name something else. The next LOAD, a reset or another
+    // disk ends the arrangement.
+    // @param {Uint8Array} name - The name as LOAD will send it
+    // @param {Object} entry - From the image's directory()
+    //
+    chooseFile(name, entry) {
+        this.chosen = { name: Uint8Array.from(name), entry };
     }
 
     attach(machine) {
@@ -427,6 +442,14 @@ export class VirtualDrive {
             if (name.length > IEC_COMMAND_LIMIT) throw new DiskError(32);
             if (name.length === 0) throw new DiskError(34);
             if (!this.image) throw new DiskError(74);
+            if (number === 0 && this.chosen) {
+                const { name: expected, entry } = this.chosen;
+                this.chosen = null;
+                if (name.length === expected.length && name.every((byte, i) => byte === expected[i])) {
+                    this.channels[number] = { data: this.image.readFile(entry), position: 0 };
+                    return;
+                }
+            }
             if (name[0] === 0x24) {
                 this.channels[number] = { data: this.directoryFile(number, name.subarray(1)), position: 0 };
                 return;

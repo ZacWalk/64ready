@@ -12,8 +12,8 @@
 // Forward, and an edited address all arrive as one hashchange.
 // A program named in the address is taken once and then dropped from it, so
 // reloading a page whose code has been edited never brings back the original.
-// The old /asm and /games pages redirect to /?mode=asm; start() moves that
-// into the fragment, keeping whatever fragment the old link carried.
+// /asm and /games serve this page opened in that mode. start() moves the
+// ?mode= of an older link into the fragment, keeping what else it carried.
 //
 
 export const MODES = ['basic', 'asm', 'games', 'load'];

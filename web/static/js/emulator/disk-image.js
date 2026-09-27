@@ -306,8 +306,12 @@ function listingLine(entry) {
     while (end < 27 && line[end] !== 0x22 && line[end] !== NAME_PAD) end++;
     if (end < 27) line[end] = 0x22;
     for (let i = end + 1; i < 27; i++) line[i] &= 0x7F;
-    return line;
+    return withoutLineEnds(line);
 }
+
+// A $00 in a name would end its BASIC line early and garble the lines after
+// it, so it shows as ? instead.
+const withoutLineEnds = line => line.map(byte => byte || 0x3F);
 
 //
 // The BASIC program a 1541 sends for LOAD"$": loaded at $0401, each line in
@@ -329,7 +333,7 @@ function buildDirectoryProgram(header23, entries, blocksFree, filter) {
     head[1] = 0x22;
     head[18] = 0x22;
     head[19] = 0x20;
-    out.push(0x01, 0x01, 0x00, 0x00, ...head, 0x00);
+    out.push(0x01, 0x01, 0x00, 0x00, ...withoutLineEnds(head), 0x00);
     for (const entry of entries) {
         if (!entryMatchesFilter(entry, filter)) continue;
         out.push(0x01, 0x01, entry.blocks & 0xFF, (entry.blocks >> 8) & 0xFF, ...listingLine(entry), 0x00);

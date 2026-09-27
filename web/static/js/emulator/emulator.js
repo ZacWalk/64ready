@@ -189,6 +189,17 @@ function lookupKey(key) {
 }
 
 //
+// True if AltGr composed this event's character, as it does for @ and [ on a
+// German keyboard. Windows reports AltGr as Ctrl+Alt held together. Letters,
+// digits and space are left out of that test: they are real Ctrl+Alt combos.
+//
+function isAltGrCharacter(e) {
+    if (e.key.length !== 1) return false;
+    return !!e.getModifierState?.('AltGraph')
+        || (e.ctrlKey && e.altKey && !/[a-z0-9 ]/i.test(e.key));
+}
+
+//
 // C64Emulator - Visual C64 emulator with canvas rendering and audio
 //
 // Wraps a C64Machine and provides:
@@ -875,6 +886,12 @@ export class C64Emulator {
         // re-recording the press would keep pushing the release frame forward.
         if (this.heldKeys.has(keyId)) return;
 
+        // AltGr's own keydowns arrived first and are holding CTRL and C=.
+        if (isAltGrCharacter(e)) {
+            this.liftKey(...KEY_MATRIX.Control);
+            this.liftKey(...KEY_MATRIX.Alt);
+        }
+
         this.heldKeys.set(keyId, { ...mapped, frame: this.frame });
         this.machine.setKey(mapped.row, mapped.col, true);
         this.updateShiftKey();
@@ -915,6 +932,16 @@ export class C64Emulator {
             this.updateMatrixKey(held.row, held.col);
         }
         this.updateShiftKey();
+    }
+
+    // Let go of a matrix key, whichever host keys are holding it.
+    liftKey(row, col) {
+        for (const [id, held] of this.heldKeys) {
+            if (held.row === row && held.col === col) this.heldKeys.delete(id);
+        }
+        this.pendingReleases = this.pendingReleases
+            .filter(held => held.row !== row || held.col !== col);
+        this.updateMatrixKey(row, col);
     }
 
     updateMatrixKey(row, col) {
@@ -1088,6 +1115,7 @@ export class C64Emulator {
             } : null,
             cia1: machine.cia1 ? { ...machine.cia1 } : null,
             cia2: machine.cia2 ? { ...machine.cia2 } : null,
+            mainsCycles: machine.mainsCycles,
             frame: this.frame
         };
     }
@@ -1121,6 +1149,7 @@ export class C64Emulator {
             }
             if (state.cia1 && machine.cia1) Object.assign(machine.cia1, state.cia1);
             if (state.cia2 && machine.cia2) Object.assign(machine.cia2, state.cia2);
+            if (state.mainsCycles !== undefined) machine.mainsCycles = state.mainsCycles;
             machine.updateMemoryMap?.();
             this.frame = state.frame || 0;
             this._needsRender = true;

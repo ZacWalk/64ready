@@ -38,7 +38,19 @@ def files_context():
                 contains() { return false; }
             };
         }
-        var document = { createElement: fakeElement, addEventListener() {} };
+        // The last <input>: the File menu's file picker.
+        var picker = null;
+        var document = {
+            createElement(tag) {
+                const element = fakeElement();
+                if (tag === 'input') {
+                    picker = element;
+                    element.addEventListener = (type, listener) => { element.choose = listener; };
+                }
+                return element;
+            },
+            addEventListener() {}
+        };
         function fakeEditor() {
             return {
                 value: '', listeners: [],
@@ -62,12 +74,18 @@ def files_context():
         decodeShareFragment = async hash => hash ? sharedText : null;
         // Text the page would call an unedited sample.
         var pristineText = null;
+        var mayReplace = true;
+        var asked = 0;
+        var opened = 0;
+        var said = null;
         function openPage(hash) {
             location.hash = hash;
             const editor = fakeEditor();
             const files = attachProgramFiles(editor, {
                 draftKey: 'draft', extension: 'bas', fileName: () => 'program',
-                buildPrg: () => null, say() {},
+                buildPrg: () => null, say(message) { said = message; },
+                mayReplace: () => { asked++; return mayReplace; },
+                onOpen() { opened++; },
                 isPristine: text => text === pristineText
             });
             return { editor, files };
@@ -211,3 +229,42 @@ def test_decode_share_fragment_caps_inflated_size():
     )
     assert ctx.eval("cancelled") is True
     assert "limit" in ctx.eval("errMsg")
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_opening_a_file_asks_before_replacing_the_editor(files_context, answer):
+    files_context.eval(
+        f"""
+        mayReplace = {str(answer).lower()};
+        var page = openPage('');
+        page.editor.value = '10 PRINT "MINE"';
+        picker.files = [{{ name: 'new.bas', arrayBuffer: async () => Uint8Array.from([49, 48]).buffer }}];
+        picker.choose();
+        """
+    )
+    text = files_context.eval("page.editor.getValue()")
+    assert text == ("10" if answer else '10 PRINT "MINE"')
+    assert files_context.eval("asked") == 1
+    assert files_context.eval("opened") == int(answer)
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_share_link_followed_later_asks_and_then_opens(files_context, answer):
+    files_context.eval(
+        f"""
+        mayReplace = {str(answer).lower()};
+        stored.set('draft', '10 PRINT "MINE"');
+        sharedText = '10 PRINT "FROM A FRIEND"';
+        var page = openPage('');
+        page.files.restore();
+        """
+    )
+    files_context.eval("page.files.openShared();")
+    assert files_context.eval("asked") == 0
+    files_context.eval("location.hash = '#z=abc'; page.files.openShared();")
+    files_context.eval("runTimers();")
+    text = files_context.eval("page.editor.getValue()")
+    assert text == ('10 PRINT "FROM A FRIEND"' if answer else '10 PRINT "MINE"')
+    assert files_context.eval("opened") == int(answer)
+    assert files_context.eval("location.hash") == ""
+    assert files_context.eval("stored.get('draft')") == '10 PRINT "MINE"'

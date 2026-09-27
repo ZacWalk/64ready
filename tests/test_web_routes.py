@@ -247,6 +247,7 @@ def test_sign_in_without_credential_is_rejected(client):
         ("gis-token", None),
         (None, "gis-token"),
         ("gis-token", "different-token"),
+        ("gis-token", "gis-tokén"),
     ],
 )
 def test_sign_in_rejects_missing_or_mismatched_gis_csrf_token(
@@ -328,7 +329,9 @@ def test_logout_rejects_get_and_preserves_session(client):
         assert session["user_email"] == "test@example.com"
 
 
-@pytest.mark.parametrize("form_data", [{}, {"csrf_token": "wrong-token"}])
+@pytest.mark.parametrize(
+    "form_data", [{}, {"csrf_token": "wrong-token"}, {"csrf_token": "tokén"}]
+)
 def test_logout_rejects_missing_or_invalid_csrf_token(client, form_data):
     with client.session_transaction() as session:
         session["user_email"] = "test@example.com"
@@ -433,6 +436,16 @@ def test_csp_header_and_no_executable_inline_scripts(client, monkeypatch, path):
         assert "blob:" in csp["script-src"]
     elif path == "/":
         assert "blob:" not in csp["script-src"]
+
+
+@pytest.mark.parametrize("path", ["/hardware", "/sid"])
+def test_import_map_comes_before_any_module_load(client, path):
+    """Browsers without multiple import map support ignore a late one."""
+    html = client.get(path).get_data(as_text=True)
+    first_module = min(
+        html.index('rel="modulepreload"'), html.index('<script type="module"')
+    )
+    assert html.index('type="importmap"') < first_module
 
 
 def test_csp_includes_google_sign_in_origins_only_when_configured(client, monkeypatch):

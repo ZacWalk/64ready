@@ -270,6 +270,14 @@ export function generatePsidDriver(tune, song) {
     driverData.push(0xA9, 0x00);
     driverData.push(0x8D, 0x1A, 0xD0);
 
+    if (tune.isRSID) {
+        // An RSID starts with the raster compare at line $137, not enabled.
+        driverData.push(0xA9, 0x9B);
+        driverData.push(0x8D, 0x11, 0xD0);
+        driverData.push(0xA9, 0x37);
+        driverData.push(0x8D, 0x12, 0xD0);
+    }
+
     // Acknowledge VIC IRQ: LDA $D019, STA $D019
     driverData.push(0xAD, 0x19, 0xD0);
     driverData.push(0x8D, 0x19, 0xD0);
@@ -297,6 +305,13 @@ export function generatePsidDriver(tune, song) {
         // Supply the running timer expected at entry, without overriding init later.
         driverData.push(0xA9, 0x01);
         driverData.push(0x8D, 0x0E, 0xDC);
+    }
+
+    if (tune.isRSID) {
+        // As the KERNAL leaves it, timer A interrupts. An RSID's init may only
+        // point $0314 at its player and rely on that.
+        driverData.push(0xA9, 0x81);
+        driverData.push(0x8D, 0x0D, 0xDC);
     }
 
     // Set I/O map before calling init

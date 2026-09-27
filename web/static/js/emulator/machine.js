@@ -98,8 +98,51 @@ function createCIAState(timerALatch, isCIA2) {
         icrData: 0,
         icrMask: 0,
         nmiLine: true,
+        // Time-of-day clock: BCD digits, with PM in bit 7 of the hours
+        todTenths: 0,
+        todSeconds: 0,
+        todMinutes: 0,
+        todHours: 0x01,
+        alarmTenths: 0,
+        alarmSeconds: 0,
+        alarmMinutes: 0,
+        alarmHours: 0,
+        latchTenths: 0,
+        latchSeconds: 0,
+        latchMinutes: 0,
+        latchHours: 0,
+        todLatched: false,   // Hours were read: reads are frozen until tenths
+        todStopped: true,    // Hours were written: stopped until tenths
+        todMainsTicks: 0,    // Mains cycles counted towards the next tenth
         isCIA2
     };
+}
+
+// A reset stops the clock at 1:00:00.0 until software sets it.
+function resetTOD(cia) {
+    cia.todTenths = cia.todSeconds = cia.todMinutes = 0;
+    cia.todHours = 0x01;
+    cia.alarmTenths = cia.alarmSeconds = cia.alarmMinutes = cia.alarmHours = 0;
+    cia.latchTenths = cia.latchSeconds = cia.latchMinutes = cia.latchHours = 0;
+    cia.todLatched = false;
+    cia.todStopped = true;
+    cia.todMainsTicks = 0;
+}
+
+// Next BCD value of a 00-59 counter; 0 means it carried.
+function nextBCD60(value) {
+    if ((value & 0x0F) !== 9) return (value & 0x70) | ((value + 1) & 0x0F);
+    return value === 0x59 ? 0 : (value + 0x10) & 0x70;
+}
+
+// Next 12-hour BCD value. PM (bit 7) flips as 11 becomes 12.
+function nextTODHour(value) {
+    const pm = value & 0x80;
+    const hour = value & 0x1F;
+    if (hour === 0x11) return 0x12 | (pm ^ 0x80);
+    if (hour === 0x12) return 0x01 | pm;
+    if (hour === 0x09) return 0x10 | pm;
+    return ((hour & 0x10) | ((hour + 1) & 0x0F)) | pm;
 }
 
 export class C64Machine {
@@ -178,6 +221,10 @@ export class C64Machine {
         this.cyclesPerFrame = options.cyclesPerFrame || timing.cyclesPerFrame;
         this.frameCycleStart = 0;
 
+        // The mains supply clocks both CIAs' time-of-day counters
+        this._cyclesPerMainsTick = this.clockFrequency / this.mainsFrequency;
+        this.mainsCycles = 0;
+
         // Memory banking flags (cache)
         this.isBasicOn = true;
         this.isKernalOn = true;
@@ -187,7 +234,8 @@ export class C64Machine {
         // Memory Map Optimization
         // 256 pages of 256 bytes.
         // Read: 0=RAM, 1=BASIC, 2=KERNAL, 3=CHAR, 4=I/O, 5=CART_LO,
-        // 6=CART_HI, 7=open bus. Write: 0=RAM, 1=I/O, 2=unmapped.
+        // 6=CART_HI, 7=open bus. Write: 0=RAM, 1=I/O, 2=unmapped,
+        // 3=cartridge RAM.
         this.readMap = new Uint8Array(256);
         this.writeMap = new Uint8Array(256);
 
@@ -214,6 +262,10 @@ export class C64Machine {
         return this.clockFrequency === CLOCK_NTSC ? 'ntsc' : 'pal';
     }
 
+    get mainsFrequency() {
+        return this.clockFrequency === CLOCK_NTSC ? 60 : 50;
+    }
+
     // Frames per second of emulated time: 50.12 on PAL, 59.83 on NTSC
     get frameRate() {
         return this.clockFrequency / this.cyclesPerFrame;
@@ -233,6 +285,7 @@ export class C64Machine {
         this._cyclesPerLine = timing.cyclesPerLine;
         this._linesPerFrame = timing.linesPerFrame;
         this._cyclesPerFullFrame = timing.cyclesPerFrame;
+        this._cyclesPerMainsTick = this.clockFrequency / this.mainsFrequency;
         this.cyclesPerFrame = timing.cyclesPerFrame;
         this.vic.rasterCycle %= this.cyclesPerFrame;
         this.frameOvershoot = 0;
@@ -287,6 +340,7 @@ export class C64Machine {
         this.cia1.icrData = 0;
         this.cia1.icrMask = 0;
         this.cia1.nmiLine = true;
+        resetTOD(this.cia1);
 
         // Reset CIA2 timer state
         this.cia2.timerALatch = 0xFFFF;
@@ -304,6 +358,8 @@ export class C64Machine {
         this.cia2.icrData = 0;
         this.cia2.icrMask = 0;
         this.cia2.nmiLine = true;  // High (inactive)
+        resetTOD(this.cia2);
+        this.mainsCycles = 0;
 
         // Reset VIC-II state
         this.vic.rasterCompare = 0;
@@ -411,7 +467,7 @@ export class C64Machine {
         return this.cartridge ? this.cartridge.getInfo() : null;
     }
 
-    // Cartridge I/O can change its lines or disable it without a CPU-port
+    // Cartridge I/O can change its lines (/NMI included) or disable it without a CPU-port
     // write. Keep the cached PLA map coherent before the next bus access.
     updateCartridgeMapping() {
         if (this.cartridge) {
@@ -419,6 +475,7 @@ export class C64Machine {
             this.cartGame = !this.cartridge.enabled || this.cartridge.game === 1;
         }
         this.updateMemoryMap();
+        this.updateNMI();
     }
 
     //
@@ -466,6 +523,11 @@ export class C64Machine {
             this.readMap.fill(6, 0xA0, 0xC0);
         } else if (ultimax) {
             this.readMap.fill(6, 0xE0, 0x100);
+        }
+
+        const ramPage = this.cartridge?.enabled ? this.cartridge.ramBase >> 8 : 0;
+        if (ramPage && this.readMap[ramPage] >= 5 && this.readMap[ramPage] <= 6) {
+            this.writeMap.fill(3, ramPage, ramPage + 0x20);
         }
     }
 
@@ -630,7 +692,13 @@ export class C64Machine {
             return;
         }
 
-        if (this.writeMap[page] === 1) this.writeIO(addr, val);
+        if (this.writeMap[page] === 1) {
+            this.writeIO(addr, val);
+        } else if (this.writeMap[page] === 3) {
+            this.cartridge.writeRAM(addr, val);
+            // Outside Ultimax mode the store reaches the C64's RAM as well.
+            if (this.cartGame || !this.cartExrom) this.ram[addr] = val;
+        }
     }
 
     //
@@ -645,11 +713,11 @@ export class C64Machine {
             switch (reg) {
                 case 0x11:
                     this.io[reg] = val;
-                    this.vic.rasterCompare = this.io[0x012] | ((val & 0x80) << 1);
+                    this.setRasterCompare(this.io[0x012] | ((val & 0x80) << 1));
                     return;
                 case 0x12:
                     this.io[reg] = val;
-                    this.vic.rasterCompare = ((this.io[0x011] & 0x80) << 1) | val;
+                    this.setRasterCompare(((this.io[0x011] & 0x80) << 1) | val);
                     return;
                 case 0x19:
                     // Acknowledge interrupts (clear by writing 1s)
@@ -699,6 +767,18 @@ export class C64Machine {
             this.updateCartridgeMapping();
         }
         this.io[addr & 0xFFF] = val;
+    }
+
+    // The VIC compares continuously, so moving the compare onto the line being
+    // drawn matches at once. Rewriting a line that already matches does not.
+    setRasterCompare(line) {
+        const vic = this.vic;
+        if (line === vic.rasterCompare) return;
+        vic.rasterCompare = line;
+        if (line === vic.lastRasterLine) {
+            vic.irqStatus |= 0x01;
+            this.updateIRQLine();
+        }
     }
 
     //
@@ -814,6 +894,12 @@ export class C64Machine {
             case 0x0F: // Control Register B
                 return this.cia1.crb;
 
+            case 0x08: // Time-of-day clock: tenths, seconds, minutes, hours
+            case 0x09:
+            case 0x0A:
+            case 0x0B:
+                return this.readTOD(this.cia1, reg, sideEffects);
+
             default:
                 return this.io[0xC00 + reg];
         }
@@ -854,6 +940,7 @@ export class C64Machine {
                 // Bit 7: 1 = set bits, 0 = clear bits
                 // Bit 0: Timer A interrupt enable
                 // Bit 1: Timer B interrupt enable
+                // Bit 2: Time-of-day alarm interrupt enable
                 if (val & 0x80) {
                     // Set bits
                     this.cia1.icrMask |= (val & 0x1F);
@@ -863,7 +950,7 @@ export class C64Machine {
                 }
                 this.cia1.timerAIrqEnabled = (this.cia1.icrMask & 0x01) !== 0;
                 this.cia1.timerBIrqEnabled = (this.cia1.icrMask & 0x02) !== 0;
-                if (this.cia1.icrData & this.cia1.icrMask & 0x03) {
+                if (this.cia1.icrData & this.cia1.icrMask & 0x07) {
                     this.cia1.icrData |= 0x80;
                 }
                 this.updateIRQLine();
@@ -892,6 +979,13 @@ export class C64Machine {
                     // Force load latch into counter
                     this.cia1.timerBCounter = this.cia1.timerBLatch;
                 }
+                break;
+
+            case 0x08: // Time-of-day clock or alarm
+            case 0x09:
+            case 0x0A:
+            case 0x0B:
+                this.writeTOD(this.cia1, reg, val);
                 break;
 
             default:
@@ -941,6 +1035,12 @@ export class C64Machine {
             case 0x0F: // Control Register B
                 return this.cia2.crb;
 
+            case 0x08: // Time-of-day clock: tenths, seconds, minutes, hours
+            case 0x09:
+            case 0x0A:
+            case 0x0B:
+                return this.readTOD(this.cia2, reg, sideEffects);
+
             default:
                 return this.io[0xD00 + reg];
         }
@@ -985,6 +1085,7 @@ export class C64Machine {
                 // Bit 7: 1 = set bits, 0 = clear bits
                 // Bit 0: Timer A NMI enable
                 // Bit 1: Timer B NMI enable
+                // Bit 2: Time-of-day alarm NMI enable
                 if (val & 0x80) {
                     // Set bits
                     this.cia2.icrMask |= (val & 0x1F);
@@ -1025,6 +1126,13 @@ export class C64Machine {
                 }
                 break;
 
+            case 0x08: // Time-of-day clock or alarm
+            case 0x09:
+            case 0x0A:
+            case 0x0B:
+                this.writeTOD(this.cia2, reg, val);
+                break;
+
             default:
                 this.io[0xD00 + reg] = val;
         }
@@ -1034,12 +1142,13 @@ export class C64Machine {
     // Update NMI line state and trigger NMI on falling edge.
     // NMI is edge-triggered (high-to-low transition), and bit 7 of CIA2 ICR
     // keeps the line low until $DD0D is read even if the mask is cleared.
+    // A cartridge can hold the same line low.
     //
     updateNMI() {
-        if ((this.cia2.icrData & this.cia2.icrMask & 0x03) !== 0) {
+        if ((this.cia2.icrData & this.cia2.icrMask & 0x07) !== 0) {
             this.cia2.icrData |= 0x80;
         }
-        const nmiActive = (this.cia2.icrData & 0x80) !== 0;
+        const nmiActive = (this.cia2.icrData & 0x80) !== 0 || !!this.cartridge?.nmiLow;
 
         if (nmiActive && this.cia2.nmiLine) {
             // High to low transition - trigger NMI
@@ -1065,6 +1174,101 @@ export class C64Machine {
         } else {
             this.cpu.clearIRQ();
         }
+    }
+
+    //
+    // Time-of-day clocks. Mains cycles advance both CIAs' clocks, each dividing
+    // by 5 or 6 (CRA bit 7) to count tenths of a second.
+    //
+    tickMains() {
+        while (this.mainsCycles >= this._cyclesPerMainsTick) {
+            this.mainsCycles -= this._cyclesPerMainsTick;
+            if (!this.cia1.todStopped) this.tickTOD(this.cia1);
+            if (!this.cia2.todStopped) this.tickTOD(this.cia2);
+        }
+    }
+
+    tickTOD(cia) {
+        if (++cia.todMainsTicks < ((cia.cra & 0x80) ? 5 : 6)) return;
+        cia.todMainsTicks = 0;
+        cia.todTenths = cia.todTenths === 9 ? 0 : (cia.todTenths + 1) & 0x0F;
+        if (cia.todTenths === 0) {
+            cia.todSeconds = nextBCD60(cia.todSeconds);
+            if (cia.todSeconds === 0) {
+                cia.todMinutes = nextBCD60(cia.todMinutes);
+                if (cia.todMinutes === 0) cia.todHours = nextTODHour(cia.todHours);
+            }
+        }
+        this.checkTODAlarm(cia);
+    }
+
+    checkTODAlarm(cia) {
+        if (cia.todTenths !== cia.alarmTenths || cia.todSeconds !== cia.alarmSeconds
+            || cia.todMinutes !== cia.alarmMinutes || cia.todHours !== cia.alarmHours) return;
+        cia.icrData |= 0x04;
+        if (cia.isCIA2) {
+            this.updateNMI();
+        } else if (cia.icrMask & 0x04) {
+            cia.icrData |= 0x80;
+            this.updateIRQLine();
+        }
+    }
+
+    // Reading the hours freezes what reads show, so that all four registers
+    // belong to one moment. Reading the tenths releases them.
+    readTOD(cia, reg, sideEffects) {
+        if (sideEffects && reg === 0x0B && !cia.todLatched) {
+            cia.latchTenths = cia.todTenths;
+            cia.latchSeconds = cia.todSeconds;
+            cia.latchMinutes = cia.todMinutes;
+            cia.latchHours = cia.todHours;
+            cia.todLatched = true;
+        }
+        const latched = cia.todLatched;
+        switch (reg) {
+            case 0x08:
+                if (sideEffects) cia.todLatched = false;
+                return latched ? cia.latchTenths : cia.todTenths;
+            case 0x09: return latched ? cia.latchSeconds : cia.todSeconds;
+            case 0x0A: return latched ? cia.latchMinutes : cia.todMinutes;
+            default: return latched ? cia.latchHours : cia.todHours;
+        }
+    }
+
+    // CRB bit 7 points writes at the alarm. Otherwise writing the hours stops
+    // the clock and writing the tenths starts it.
+    writeTOD(cia, reg, val) {
+        const toAlarm = (cia.crb & 0x80) !== 0;
+        val &= reg === 0x08 ? 0x0F : reg === 0x0B ? 0x9F : 0x7F;
+        if (!toAlarm) {
+            if (reg === 0x0B) {
+                cia.todStopped = true;
+                // The 6526 inverts AM/PM when the clock is set to 12.
+                if ((val & 0x1F) === 0x12) val ^= 0x80;
+            } else if (reg === 0x08 && cia.todStopped) {
+                cia.todStopped = false;
+                cia.todMainsTicks = 0;
+            }
+        }
+        let previous;
+        switch (reg) {
+            case 0x08:
+                if (toAlarm) { previous = cia.alarmTenths; cia.alarmTenths = val; }
+                else { previous = cia.todTenths; cia.todTenths = val; }
+                break;
+            case 0x09:
+                if (toAlarm) { previous = cia.alarmSeconds; cia.alarmSeconds = val; }
+                else { previous = cia.todSeconds; cia.todSeconds = val; }
+                break;
+            case 0x0A:
+                if (toAlarm) { previous = cia.alarmMinutes; cia.alarmMinutes = val; }
+                else { previous = cia.todMinutes; cia.todMinutes = val; }
+                break;
+            default:
+                if (toAlarm) { previous = cia.alarmHours; cia.alarmHours = val; }
+                else { previous = cia.todHours; cia.todHours = val; }
+        }
+        if (previous !== val) this.checkTODAlarm(cia);
     }
 
     //
@@ -1203,7 +1407,7 @@ export class C64Machine {
     //
     // Press RESTORE. It is not in the keyboard matrix: it pulls the NMI line
     // through a 556 timer, wire-ORed with CIA2's interrupt output. NMI is
-    // edge-triggered, so while CIA2 holds the line low RESTORE does nothing.
+    // edge-triggered, so while CIA2 (or a cartridge) holds the line low RESTORE does nothing.
     // With RUN/STOP held in the matrix, the KERNAL's NMI handler warm-starts
     // BASIC.
     //
@@ -1327,6 +1531,9 @@ export class C64Machine {
                 this.tickTimerB(cia2, cycles);
             }
 
+            this.mainsCycles += cycles;
+            if (this.mainsCycles >= this._cyclesPerMainsTick) this.tickMains();
+
             vic.rasterCycle += cycles;
             if (vic.rasterCycle >= cyclesPerFullFrame) {
                 vic.rasterCycle -= cyclesPerFullFrame;
@@ -1391,6 +1598,7 @@ export class C64Machine {
         this._cyclesPerLine = timing.cyclesPerLine;
         this._linesPerFrame = timing.linesPerFrame;
         this._cyclesPerFullFrame = timing.cyclesPerFrame;
+        this._cyclesPerMainsTick = this.clockFrequency / this.mainsFrequency;
 
         const stepCycles = this.cpu.step();
         this.advanceHardware(stepCycles, false);
@@ -1411,6 +1619,7 @@ export class C64Machine {
         this._cyclesPerLine = cyclesPerRasterLine;
         this._linesPerFrame = timing.linesPerFrame;
         this._cyclesPerFullFrame = timing.cyclesPerFrame;
+        this._cyclesPerMainsTick = this.clockFrequency / this.mainsFrequency;
 
         const wantAudio = audioBuffer !== null && this.audioEnabled;
         if (wantAudio) {
@@ -1594,5 +1803,6 @@ export class C64Machine {
         this.cartGame = true;
         this.cartExrom = true;
         this.updateMemoryMap();
+        this.updateNMI();
     }
 }

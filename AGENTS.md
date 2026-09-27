@@ -207,9 +207,9 @@ number, because a reset clears the debug state.
 `#load` (none is BASIC), `#games=rat72` for a program, and `#asm&z=...` for a
 shared one (`lab/mode-router.js`). A program named in the address is taken
 once and then dropped from it, so a reload after editing never brings back the
-original. `/asm` and `/games` answer 301 to `/?mode=asm` without a fragment of
-their own, so the browser keeps the fragment of the old link (a share link);
-the router moves `?mode=` into the fragment.
+original. `/asm` and `/games` serve the same page opened in that mode, with
+their own title and description for search; a fragment naming a mode still wins.
+The router moves a `?mode=` from an older link into the fragment.
 
 **The disk drive works at the KERNAL's level.** `VirtualDrive` takes over the
 eight serial-bus routines (TALK, LISTEN, SECOND, TKSA, CIOUT, UNTLK, UNLSN,

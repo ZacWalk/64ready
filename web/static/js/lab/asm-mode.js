@@ -223,6 +223,12 @@ export function createAsmMode({
         },
         say,
         isPristine: text => currentExampleKey !== null && text === currentExampleSource,
+        mayReplace: mayReplaceEditor,
+        onOpen: () => {
+            showOwnProgram();
+            clearDebugState();
+            currentSourceMap = null;
+        },
         ...files
     });
 
@@ -234,6 +240,12 @@ export function createAsmMode({
         caption.textContent = currentExampleKey === null
             ? 'Your own program. Run assembles it and starts it as SYS would; Step follows it.'
             : describe(examples.get(currentExampleKey));
+    }
+
+    function showOwnProgram() {
+        currentExampleKey = null;
+        picker.value = '';
+        showCaption();
     }
 
     // Ask before a program replaces code the visitor has written or changed.
@@ -254,9 +266,7 @@ export function createAsmMode({
         try {
             const restored = await programFiles.restore();
             if (editor.getValue()) {
-                currentExampleKey = null;
-                picker.value = '';
-                showCaption();
+                showOwnProgram();
                 if (restored) say(restored);
                 return;
             }
@@ -734,6 +744,7 @@ export function createAsmMode({
         editor,
         init,
         open,
+        openShared: () => programFiles.openShared(),
         loadSelectedSample,
         runSample,
         assembleAndRun,

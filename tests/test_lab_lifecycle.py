@@ -819,3 +819,56 @@ def test_programs_start_with_interrupts_enabled_as_sys_starts_them(asm_page):
         """
     )
     assert ctx.eval("(emulator.machine.peek(0xA2) - jiffiesBefore) & 0xFF") >= 30
+
+
+def test_a_numbered_program_written_over_a_direct_sample_is_run_as_a_program(
+    basic_page,
+):
+    ctx = basic_page
+    ctx.eval(
+        """
+        bootUntilReady();
+        document.getElementById('sampleSelect').value = 'direct';
+        loadSelectedSample();
+        """
+    )
+    ctx.eval("editor.setValue('10 POKE 49152,7'); loadBasicProgram(editor.tokenize());")
+    ctx.eval("bootUntilReady();")
+    # The tokenized line is in memory: line 10, then the POKE token.
+    assert ctx.eval("Array.from(emulator.machine.ram.slice(0x803, 0x806)).join()") == (
+        "10,0,151"
+    )
+
+
+@pytest.mark.parametrize("page", ["basic_page", "asm_page"])
+def test_opened_code_is_the_visitors_own_and_not_the_sample(request, page):
+    """File > Open and share links leave the sample's name and mode behind."""
+    ctx = request.getfixturevalue("lab_document")
+    ctx.eval(
+        """
+        var fileOptions = null;
+        attachProgramFiles = (editor, options) => {
+            fileOptions = options;
+            return { restore: async () => null, keepDraft() {} };
+        };
+        """
+    )
+    request.getfixturevalue(page)
+    ctx.eval("document.getElementById('sampleSelect').value = 'loop';")
+    ctx.eval("loadSelectedSample();")
+    assert ctx.eval("fileOptions.mayReplace()") is True
+    assert ctx.eval("confirmations.length") == 0
+
+    ctx.eval("editor.setValue('MY OWN'); fileOptions.onOpen();")
+    assert ctx.eval("document.getElementById('sampleSelect').value") == ""
+    assert ctx.eval("fileOptions.fileName()") == "program"
+    ctx.eval("confirmAnswer = false;")
+    assert ctx.eval("fileOptions.mayReplace()") is False
+    assert ctx.eval("confirmations.length") == 1
+
+
+def test_a_command_for_a_paused_c64_resumes_it(basic_page):
+    ctx = basic_page
+    ctx.eval("bootUntilReady(); emulator.pause();")
+    ctx.eval("basic.typeCommand('LIST\\n');")
+    assert not ctx.eval("emulator.paused")

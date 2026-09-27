@@ -12,8 +12,8 @@ page or restarts the C64: a game keeps running while you read a BASIC lesson.
 
 `#basic=helloWorld` or `#games=rat72` opens a program. A game opened this way
 starts muted, because browsers only play sound after a click. Share links from
-an editor's **File** menu keep the mode (`#asm&z=...`). The old `/asm` and
-`/games` addresses redirect to their modes.
+an editor's **File** menu keep the mode (`#asm&z=...`). `/asm` and
+`/games` are the same page, opened in those modes.
 
 A mode's own Run decides when the C64 starts fresh. Numbered BASIC listings
 and games run on a freshly reset C64. ASSEMBLY and BASIC runs also reset first

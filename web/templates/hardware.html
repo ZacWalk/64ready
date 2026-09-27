@@ -6,11 +6,7 @@
 
 {% block extra_head %}
 <link rel="preconnect" href="https://unpkg.com" crossorigin>
-<link rel="modulepreload" href="{{ url_for('static', filename='js/hardware.js', v=ASSET_VERSION) }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/bus-trace.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/mos6510.js') }}">
-<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/roms.js') }}">
+{# The import map comes first: older browsers ignore one that follows a module load. #}
 <script type="importmap" nonce="{{ csp_nonce() }}">
     {
         "imports": {
@@ -19,6 +15,11 @@
         }
     }
 </script>
+<link rel="modulepreload" href="{{ url_for('static', filename='js/hardware.js', v=ASSET_VERSION) }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/bus-trace.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/machine.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/mos6510.js') }}">
+<link rel="modulepreload" href="{{ url_for('static', filename='js/emulator/roms.js') }}">
 {% endblock %}
 
 {% block structured_data %}

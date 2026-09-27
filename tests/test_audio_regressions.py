@@ -291,6 +291,34 @@ def test_self_managed_irq_keeps_init_banking_and_timer_control(audio_context, is
     assert not result["halted"]
 
 
+def test_rsid_player_on_the_default_timer_interrupt_is_called(audio_context):
+    """An RSID may only point $0314 at its player and leave the CIA to call it."""
+    result = eval_json(
+        audio_context,
+        """(() => {
+            const program = [
+                0x78, 0xa9, 0x20, 0x8d, 0x14, 0x03, 0xa9, 0x10, 0x8d, 0x15, 0x03,
+                0xad, 0x1a, 0xd0, 0x8d, 2, 0x20,
+                0x58, 0x60
+            ];
+            while (program.length < 32) program.push(0);
+            program.push(0xee, 0, 0x20, 0x4c, 0x31, 0xea);
+            const machine = new C64Machine();
+            loadSidTune(machine, makeSid({isRSID: true, program}));
+            const audio = new Int16Array(4096);
+            for (let i = 0; i < 25; i++) machine.runFrame(audio);
+            const calls = machine.ram[0x2000];
+            return {calls, compare: machine.vic.rasterCompare,
+                    enabled: machine.ram[0x2002] & 1, halted: machine.cpu.halted};
+        })()""",
+    )
+    # 60 Hz for half a second, less the frame or so that init takes.
+    assert 27 <= result["calls"] <= 31
+    assert result["compare"] == 0x137
+    assert result["enabled"] == 0
+    assert not result["halted"]
+
+
 @pytest.mark.parametrize(
     "options",
     [{"version": version} for version in range(1, 5)]

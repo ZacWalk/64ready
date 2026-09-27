@@ -69,3 +69,128 @@ def test_a_name_is_typed_with_wildcards_for_what_cannot_be_typed(load_mode):
         "typedFileName(Uint8Array.from([0x31, 0x39, 0x22, 0xC1, 0x20, 0x5B, 0x0D]))"
     )
     assert name == "19?? [?"
+
+
+@pytest.fixture
+def load_page():
+    """LOAD mode with a real drive, and stand-ins for the C64, page and shelf."""
+    ctx = create_mini_racer_context()
+    load_js_modules(
+        ctx,
+        [
+            "emulator/roms.js",
+            "emulator/vic-ii.js",
+            "emulator/sid.js",
+            "emulator/disk-image.js",
+            "emulator/cartridge.js",
+            "emulator/virtual-drive.js",
+            "lab/load-mode.js",
+        ],
+        JS_STATIC_DIR,
+    )
+    ctx.eval(
+        r"""
+        console.error = () => {};
+        console.log = () => {};
+        const pageEvents = {};
+        window.addEventListener = (type, listener) => { pageEvents[type] = listener; };
+        globalThis.setTimeout = () => 1;
+        globalThis.clearTimeout = () => {};
+        function element() {
+            return {
+                style: { setProperty() {} }, dataset: {}, files: [], textContent: '', lastChild: {},
+                classList: { add() {}, remove() {}, toggle() {} },
+                addEventListener() {}, setAttribute() {}, append() {}, replaceChildren() {},
+                querySelector: () => element(),
+                getContext: () => ({
+                    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {}
+                })
+            };
+        }
+        const elements = {};
+        const $ = id => (elements[id] ??= element());
+        globalThis.document = {
+            visibilityState: 'visible', createElement: element,
+            querySelectorAll: () => [], addEventListener() {}
+        };
+        globalThis.storage = { get: () => null, set() {}, remove() {} };
+        const stored = [];
+        const shelf = {
+            available: true,
+            list: async () => stored,
+            async add(item) { stored.push({ ...item, id: stored.length + 1 }); return stored.length; },
+            async update(id, bytes) { stored[id - 1].bytes = bytes; },
+            get: async id => stored[id - 1], touch: async () => {}, remove: async () => {}
+        };
+        const drive = new VirtualDrive();
+        const status = element();
+        const emulator = {
+            machine: { cartridge: null, sid: { getChipModel: () => 0 } },
+            onFrame() {}, onMachineReset() {}
+        };
+        const load = createLoadMode({ emulator, drive, shelf, status, root: element(), $ });
+        const file = (name, bytes) => ({ name, arrayBuffer: async () => Uint8Array.from(bytes).buffer });
+        const diskFile = name => file(name, D64Image.blank('DISK', '01').toBytes());
+        const PRG = [0x01, 0x08, 0, 0];
+        const filesOn = item => D64Image.fromBytes(item.bytes).directory()
+            .map(entry => String.fromCharCode(...entry.name));
+        function saveOnDisk(name) {
+            drive.image.writeFile(name, PRG, 'PRG');
+            drive.onChange(drive.image);
+        }
+        """
+    )
+    return ctx
+
+
+def test_a_save_reaches_the_shelf_when_its_disk_leaves_the_drive_at_once(load_page):
+    """The delayed save once wrote whichever disk was in the drive by then."""
+    load_page.eval("load.insertFiles([diskFile('one.d64')])")
+    load_page.eval("saveOnDisk('KEPT'); load.insertFiles([diskFile('two.d64')])")
+    assert eval_json(load_page, "stored.map(filesOn)") == [["KEPT"], []]
+
+    load_page.eval("saveOnDisk('ON TWO'); pageEvents.pagehide()")
+    assert eval_json(load_page, "stored.map(filesOn)") == [["KEPT"], ["ON TWO"]]
+
+
+def test_saves_on_a_program_s_own_disk_become_one_disk(load_page):
+    load_page.eval("load.insertFiles([file('game.prg', PRG)])")
+    load_page.eval(
+        "saveOnDisk('A'); load.deactivate(); saveOnDisk('B'); load.deactivate()"
+    )
+    assert eval_json(load_page, "stored.map(item => item.name)") == [
+        "game.prg",
+        "game.d64",
+    ]
+    assert eval_json(load_page, "filesOn(stored[1])") == ["GAME", "A", "B"]
+
+
+def test_a_program_file_named_with_wildcards_goes_in_the_drive(load_page):
+    load_page.eval("load.insertFiles([file('what*.prg', PRG)])")
+    assert eval_json(load_page, "filesOn({ bytes: drive.image.toBytes() })") == [
+        "WHAT-"
+    ]
+
+
+@pytest.mark.parametrize("name", ["bad.d64", "bad.t64", "bad.crt", "notes.xyz"])
+def test_a_file_that_cannot_be_used_is_refused_with_a_message(load_page, name):
+    load_page.eval(f"load.insertFiles([file('{name}', [1, 2, 3])])")
+    assert load_page.eval("stored.length") == 0
+    assert load_page.eval("status.textContent").startswith(f"Could not use {name}: ")
+
+
+def test_unusable_files_do_not_stop_the_rest_of_a_drop(load_page):
+    load_page.eval(
+        """load.insertFiles([
+            { name: 'gone.d64', arrayBuffer: async () => { throw new Error('unreadable'); } },
+            diskFile('one.d64'), file('bad.d64', [1]), diskFile('two.d64')
+        ])"""
+    )
+    assert eval_json(load_page, "stored.map(item => item.name)") == [
+        "one.d64",
+        "two.d64",
+    ]
+    message = load_page.eval("status.textContent")
+    assert "one.d64 is in drive 8" in message
+    assert "Could not use gone.d64: unreadable." in message
+    assert "Could not use bad.d64" in message

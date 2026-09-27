@@ -17,6 +17,7 @@ import { rom_chars } from '../emulator/roms.js';
 import { PALETTE } from '../emulator/vic-ii.js';
 import { ChipModel } from '../emulator/sid.js';
 import { D64Image, T64Image, parseP00, detectMedia } from '../emulator/disk-image.js';
+import { Cartridge } from '../emulator/cartridge.js';
 import { unzip } from '../emulator/archive.js';
 import { downloadBlob, storage } from './files.js';
 
@@ -94,10 +95,32 @@ export function typedFileName(nameBytes) {
         ? String.fromCharCode(byte) : '?').join('');
 }
 
-// A PC file name as a C64 file name: upper case, at most 16 characters.
+// A PC file name as a C64 file name: upper case, at most 16 characters. The
+// wildcards ? and * cannot be in the name of a file on a disk.
 function c64Name(fileName) {
-    const base = fileName.replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9 !#$%&'()*+,\-./:;<=>?@[\]]/g, '-');
+    const base = fileName.replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9 !#$%&'()+,\-./:;<=>@[\]]/g, '-');
     return Uint8Array.from((base || 'PROGRAM').slice(0, 16), ch => ch.charCodeAt(0));
+}
+
+//
+// Read a file, or throw an error saying why it cannot be used.
+// @returns {D64Image|T64Image|null} The disk or tape to put in the drive (a
+//   disk made for it, for a program), or null for a cartridge
+//
+function openMedia({ name, kind, bytes }) {
+    if (!kind) throw new Error('it is not a disk, tape, program or cartridge this C64 can use');
+    if (kind === 'crt') {
+        if (!new Cartridge().load(bytes.slice().buffer)) throw new Error('it is not a cartridge image this C64 can read');
+        return null;
+    }
+    if (kind === 't64') return T64Image.fromBytes(bytes);
+    if (kind === 'd64') return D64Image.fromBytes(bytes);
+    const program = kind === 'p00' ? parseP00(bytes) : { nameBytes: [], prg: bytes };
+    if (program.prg.length < 3) throw new Error('it has no program in it');
+    const ownName = Uint8Array.from(program.nameBytes, byte => (byte === 0x2A || byte === 0x3F ? 0x2D : byte));
+    const disk = D64Image.blank(c64Name(name), '64');
+    disk.writeFile(ownName.length ? ownName : c64Name(name), program.prg, 'PRG');
+    return disk;
 }
 
 function drawScreenCodes(canvas, codes, foreground, background) {
@@ -164,6 +187,9 @@ export function createLoadMode({
     let inDrive = null;
     let runRequest = 0;
     let saveTimer = null;
+    // The disk changed since it was last stored, with what inDrive said of it.
+    let unsaved = null;
+    let saving = Promise.resolve();
     let warp = storage.get(WARP_PREFERENCE) !== 'off';
 
     // ---- The drive ----
@@ -186,31 +212,55 @@ export function createLoadMode({
         root.classList.toggle('drive-busy', driveBusy() || drive.ledOn);
     });
 
-    drive.onChange = () => {
+    drive.onChange = image => {
+        if (inDrive && image.kind === 'd64') unsaved = { image, disk: inDrive };
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(saveDisk, SAVE_DELAY_MS);
+        saveTimer = setTimeout(flushSave, SAVE_DELAY_MS);
         renderDirectory();
     };
 
+    //
+    // Store the changed disk now. Its bytes are taken at once, so the drive
+    // may be emptied, or the page left, straight after.
+    // @returns {Promise<void>} Settles when every disk so far is stored
+    //
+    function flushSave() {
+        clearTimeout(saveTimer);
+        if (unsaved) {
+            const { image, disk } = unsaved;
+            unsaved = null;
+            const bytes = image.toBytes();
+            saving = saving.then(() => storeDisk(disk, bytes))
+                .catch(error => console.error(`Could not keep ${disk.name}:`, error));
+        }
+        return saving;
+    }
+    window.addEventListener('pagehide', flushSave);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushSave();
+    });
+
     // Programs saved to a disk stay on it: write it back to the shelf. A disk
     // made for a program file, or the built-in disk, becomes a disk of the
-    // visitor's own the first time something is saved on it.
-    async function saveDisk() {
-        if (!inDrive || drive.image?.kind !== 'd64') return;
-        const bytes = drive.image.toBytes();
-        if (inDrive.id !== null && inDrive.kind === 'd64') {
-            await shelf.update(inDrive.id, bytes).catch(() => {});
+    // visitor's own the first time something is saved on it. `disk` may have
+    // left the drive by now.
+    async function storeDisk(disk, bytes) {
+        if (disk.id !== null && disk.kind === 'd64') {
+            await shelf.update(disk.id, bytes);
             return;
         }
-        const name = `${inDrive.name.replace(/\.[^.]*$/, '')}.d64`;
+        const name = `${disk.name.replace(/\.[^.]*$/, '')}.d64`;
         const id = await shelf.add({ name, kind: 'd64', bytes });
-        inDrive = { name, kind: 'd64', id };
-        if (id !== null) storage.set(DRIVE_PREFERENCE, String(id));
-        renderDirectory();
+        Object.assign(disk, { name, kind: 'd64', id });
+        if (disk === inDrive) {
+            if (id !== null) storage.set(DRIVE_PREFERENCE, String(id));
+            renderDirectory();
+        }
         renderShelf();
     }
 
     function mount(image, { name, kind, id = null, readOnly = false }) {
+        flushSave();
         drive.mount(image, { readOnly });
         inDrive = { name, kind, id };
         if (id !== null) storage.set(DRIVE_PREFERENCE, String(id));
@@ -283,14 +333,17 @@ export function createLoadMode({
     // @param {Object|null} entry - A directory entry, or null for "*"
     //
     async function runFile(entry, { start = true } = {}) {
-        if (!drive.image) return;
+        const { image } = drive;
+        if (!image) return;
         const request = ++runRequest;
-        const name = entry ? typedFileName(entry.name) : '*';
+        // LOAD needs a name, even for a file that has none.
+        const name = entry ? typedFileName(entry.name) || '?' : '*';
         say(`Loading ${entry?.text ?? 'the first program'}...`);
         try {
             await emulator.resetToBasic({ fast: true });
-            if (request !== runRequest) return;
+            if (request !== runRequest || drive.image !== image) return;
             emulator.takenOver = true;
+            if (entry) drive.chooseFile(Uint8Array.from(name, ch => ch.charCodeAt(0)), entry);
             const loadAddress = entry?.loadAddress ?? BASIC_START;
             const followUp = !start ? ''
                 : loadAddress === BASIC_START || !entry ? 'RUN\n' : `SYS ${loadAddress}\n`;
@@ -334,6 +387,7 @@ export function createLoadMode({
             downloadBlob(new Blob([drive.image.toBytes()], { type: 'application/octet-stream' }), `${base}.d64`);
             say(`Saved ${base}.d64: it opens in other C64 emulators too.`);
         } else if (action === 'eject') {
+            flushSave();
             drive.eject();
             inDrive = null;
             storage.remove(DRIVE_PREFERENCE);
@@ -397,84 +451,76 @@ export function createLoadMode({
     //
     // Put a file where it belongs: a disk or tape in the drive, a program on
     // a disk of its own, a cartridge in the port. With autostart, run it.
-    // @returns {Promise<boolean>} Whether anything was inserted
+    // Throws, leaving the C64 and the shelf alone, if it cannot be used.
     //
-    async function insert(name, bytes, { autostart = false, id = undefined } = {}) {
-        const kind = detectMedia(name, bytes);
-        if (kind === 'zip') return insertArchive(name, bytes, { autostart });
-        if (!kind) {
-            say(`${name} is not a disk, tape, program or cartridge this C64 can use.`);
-            return false;
-        }
+    async function insert({ name, kind, bytes }, { autostart = false, id = undefined } = {}) {
+        const image = openMedia({ name, kind, bytes });
         if (id === undefined) id = await shelf.add({ name, kind, bytes });
         if (kind === 'crt') {
             plugIn(bytes, name, id);
             say(`${name} is plugged in.`);
             renderShelf();
-            return true;
+            return;
         }
         if (kind === 'prg' || kind === 'p00') {
-            const program = kind === 'p00' ? parseP00(bytes) : { nameBytes: c64Name(name), prg: bytes };
-            if (!program?.prg || program.prg.length < 3) {
-                say(`${name} has no program in it.`);
-                return false;
-            }
-            const disk = D64Image.blank(c64Name(name), '64');
-            disk.writeFile(program.nameBytes, program.prg, 'PRG');
-            mount(disk, { name, kind: 'prg', id: null });
+            mount(image, { name, kind: 'prg', id: null });
             inDrive.id = id;
-            if (autostart) await runFile(disk.directory()[0]);
+            if (autostart) await runFile(image.directory()[0]);
             else say(`${name} is in the drive, on a disk of its own.`);
-            return true;
+            return;
         }
-        const image = kind === 't64' ? T64Image.fromBytes(bytes) : D64Image.fromBytes(bytes);
         mount(image, { name, kind, id, readOnly: kind === 't64' });
         if (autostart) await runFile(null);
         else say(`${name} is in drive 8. Run a program from its directory.`);
-        return true;
     }
 
-    async function insertArchive(name, bytes, options) {
-        let entries;
-        try {
-            entries = await unzip(bytes);
-        } catch (error) {
-            say(`Could not open ${name}: ${error.message}`);
-            return false;
-        }
-        const usable = entries
+    // The things to insert in a file: itself, or what a .zip holds, best first.
+    async function unpack(name, bytes) {
+        const kind = detectMedia(name, bytes);
+        if (kind !== 'zip') return [{ name, kind, bytes }];
+        const usable = (await unzip(bytes))
             .map(entry => ({ ...entry, name: entry.name.split('/').pop(), kind: detectMedia(entry.name, entry.bytes) }))
             .filter(entry => entry.kind && entry.kind !== 'zip')
             .sort((a, b) => INSERT_ORDER.indexOf(a.kind) - INSERT_ORDER.indexOf(b.kind));
-        if (usable.length === 0) {
-            say(`${name} holds no disks, tapes, programs or cartridges.`);
-            return false;
-        }
-        // Everything usable goes on the shelf; the best goes in.
-        for (const entry of usable.slice(1)) await shelf.add(entry);
-        const [first] = usable;
-        return insert(first.name, first.bytes, options);
+        if (usable.length === 0) throw new Error('it holds no disks, tapes, programs or cartridges');
+        return usable;
+    }
+
+    function cannotUse(name, error) {
+        console.error(`Could not use ${name}:`, error);
+        return `Could not use ${name}: ${error.message.replace(/\.$/, '')}.`;
     }
 
     //
-    // Files from a drop or the file picker.
+    // Files from a drop or the file picker. The first usable one goes in and
+    // the rest go on the shelf; one that cannot be used does not stop them.
+    // @returns {Promise<boolean>} Whether anything was inserted
     //
     async function insertFiles(files, { autostart = false } = {}) {
         let inserted = false;
+        const problems = [];
         for (const file of files) {
-            const bytes = new Uint8Array(await file.arrayBuffer());
+            let items = [];
             try {
-                if (!inserted) {
-                    inserted = await insert(file.name, bytes, { autostart });
-                } else {
-                    const kind = detectMedia(file.name, bytes);
-                    if (kind && kind !== 'zip') await shelf.add({ name: file.name, kind, bytes });
-                }
+                items = await unpack(file.name, new Uint8Array(await file.arrayBuffer()));
             } catch (error) {
-                console.error(`Could not insert ${file.name}:`, error);
-                say(`Could not use ${file.name}: ${error.message}`);
+                problems.push(cannotUse(file.name, error));
+            }
+            for (const item of items) {
+                try {
+                    if (!inserted) {
+                        await insert(item, { autostart });
+                        inserted = true;
+                    } else {
+                        openMedia(item);
+                        await shelf.add(item);
+                    }
+                } catch (error) {
+                    problems.push(cannotUse(item.name, error));
+                }
             }
         }
+        if (problems.length) say([inserted ? status.textContent : '', ...problems].filter(Boolean).join(' '));
         renderShelf();
         return inserted;
     }
@@ -547,6 +593,8 @@ export function createLoadMode({
     }
 
     async function reopen(id) {
+        // It may be the disk in the drive, with something just saved on it.
+        await flushSave();
         const item = await shelf.get(id).catch(() => null);
         if (!item) {
             say('That file is no longer on the shelf.');
@@ -554,7 +602,11 @@ export function createLoadMode({
             return;
         }
         await shelf.touch(id).catch(() => {});
-        await insert(item.name, item.bytes, { id });
+        try {
+            await insert(item, { id });
+        } catch (error) {
+            say(cannotUse(item.name, error));
+        }
         renderShelf();
     }
 
@@ -647,6 +699,8 @@ export function createLoadMode({
             renderCartridge();
             renderShelf();
         },
-        deactivate() {}
+        deactivate() {
+            flushSave();
+        }
     };
 }

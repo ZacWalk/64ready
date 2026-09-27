@@ -230,16 +230,23 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _tokens_match(expected, provided):
+    """Compare two CSRF tokens in constant time; a missing one never matches."""
+    if not expected or not provided:
+        return False
+    # compare_digest raises TypeError on str values that are not ASCII.
+    return hmac.compare_digest(
+        expected.encode("utf-8", "surrogatepass"),
+        provided.encode("utf-8", "surrogatepass"),
+    )
+
+
 @app.route("/auth/google", methods=["POST"])
 def google_auth():
     """Handle Google Sign-In callback."""
     csrf_cookie = request.cookies.get("g_csrf_token")
     csrf_body = request.form.get("g_csrf_token")
-    if (
-        not csrf_cookie
-        or not csrf_body
-        or not hmac.compare_digest(csrf_cookie, csrf_body)
-    ):
+    if not _tokens_match(csrf_cookie, csrf_body):
         abort(400, "Google sign-in CSRF check failed. Try signing in again.")
 
     token = request.form.get("credential")
@@ -286,7 +293,7 @@ def logout():
     """Log out the current user."""
     expected = session.get("csrf_token")
     provided = request.form.get("csrf_token")
-    if not expected or not provided or not hmac.compare_digest(expected, provided):
+    if not _tokens_match(expected, provided):
         abort(400, "Invalid logout request. Reload the page and try again.")
     session.clear()
     return redirect(url_for("index"))

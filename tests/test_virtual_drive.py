@@ -613,3 +613,26 @@ def test_sample_disk_loads_and_runs(drive_ctx, disk):
     assert result["transferred"]
     assert not result["halted"]
     assert result["changed"]
+
+
+@pytest.mark.parametrize("name", ["A,B", "0:A", "$A", "@A", "#A", "?"])
+def test_a_chosen_file_loads_whatever_its_name_means_to_dos(drive_ctx, name):
+    """The visitor picked this entry, so LOAD must not search for it by name."""
+    result = run(
+        drive_ctx,
+        f"""
+        const chosen = basicPrg('10 PRINT "CHOSEN"');
+        const disk = D64Image.blank('DISK', '01');
+        disk.writeFile('OTHER', basicPrg('10 REM'), 'PRG');
+        disk.writeFile('CHOSEN', chosen, 'PRG');
+        const {{ machine, drive }} = driveBoot(disk);
+        const name = {json.dumps(name)};
+        drive.chooseFile([...name].map(c => c.charCodeAt(0)), disk.directory()[1]);
+        driveCommand(machine, `LOAD"${{name}}",8`);
+        const first = programInMemory(machine);
+        driveCommand(machine, 'LOAD"*",8');
+        return {{ first, chosen: Array.from(chosen), second: programInMemory(machine) }};
+        """,
+    )
+    assert result["first"] == result["chosen"]
+    assert result["second"] != result["chosen"]

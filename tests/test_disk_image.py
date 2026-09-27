@@ -273,6 +273,28 @@ def listing_line(blocks, text):
     return [1, 1, blocks & 0xFF, blocks >> 8] + list(text.encode("latin-1")) + [0]
 
 
+def test_a_zero_byte_in_a_name_does_not_end_its_directory_line(images):
+    """$00 is a legal byte in a name, but it ends a line of BASIC."""
+    lengths = eval_json(
+        images,
+        """(() => {
+            const disk = D64Image.blank([0x41, 0x00, 0x42], '01');
+            disk.writeFile([0x41, 0x00, 0x42], [1, 8], 'PRG');
+            disk.writeFile([0x43, 0xA0, 0x80], [1, 8], 'PRG');
+            const program = disk.directoryProgram();
+            const lengths = [];
+            for (let at = 2; program[at];) {
+                const end = program.indexOf(0, at + 4);
+                lengths.push(end - at - 4);
+                at = end + 1;
+            }
+            return lengths;
+        })()""",
+    )
+    assert lengths[1:3] == [27, 27]
+    assert len(lengths) == 4
+
+
 def test_directory_program_matches_the_1541_layout(images):
     program = eval_json(
         images,

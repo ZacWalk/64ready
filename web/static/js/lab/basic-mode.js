@@ -87,6 +87,12 @@ export function createBasicMode({
         openPrg: detokenize,
         say,
         isPristine: text => currentExampleKey !== null && text === currentExampleSource,
+        mayReplace: mayReplaceEditor,
+        onOpen: () => {
+            actionId++;
+            showOwnProgram();
+            editor.setHighlightErrors(true);
+        },
         ...files
     });
 
@@ -96,8 +102,14 @@ export function createBasicMode({
             ?? 'Run loads your listing on a fresh C64. Type RUN on the screen to run it again.';
     }
 
+    function showOwnProgram() {
+        currentExampleKey = null;
+        select.value = '';
+        caption.textContent = 'Your own program. Run loads it on a fresh C64.';
+    }
+
     //
-    // Ask before a sample replaces code the visitor has written.
+    // Ask before something else replaces code the visitor has written.
     //
     function mayReplaceEditor() {
         const text = editor.getValue();
@@ -172,9 +184,7 @@ export function createBasicMode({
         try {
             const restored = await programFiles.restore();
             if (editor.getValue()) {
-                currentExampleKey = null;
-                select.value = '';
-                caption.textContent = 'Your own program. Run loads it on a fresh C64.';
+                showOwnProgram();
                 if (restored) say(restored);
                 return;
             }
@@ -188,6 +198,7 @@ export function createBasicMode({
 
     async function runWhenReady(action, { reset = false } = {}) {
         const request = ++actionId;
+        if (emulator.paused) emulator.resume();
         let generation;
         const isCurrent = () => request === actionId
             && (generation === undefined || generation === emulator.bootGeneration);
@@ -217,8 +228,10 @@ export function createBasicMode({
     }
 
     function loadBasicProgram(result) {
-        const direct = examples.get(currentExampleKey)?.direct;
         const source = editor.getValue();
+        // The visitor may have written a numbered program over a sample of
+        // direct-mode commands.
+        const direct = examples.get(currentExampleKey)?.direct && !/^\s*\d/m.test(source);
         if (!direct) {
             const errors = result.errors.filter(e => e.type === 'error');
             if (errors.length > 0) {
@@ -262,6 +275,7 @@ export function createBasicMode({
         editor,
         init,
         open,
+        openShared: () => programFiles.openShared(),
         loadSelectedSample,
         loadBasicProgram,
         playSample,

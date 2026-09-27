@@ -311,7 +311,12 @@ async function show({ mode, sample, changed, initial }) {
         syncMonitorActivity();
     }
     await opened[mode];
-    if (request !== showRequest || !sample) return;
+    if (request !== showRequest) return;
+    if (!sample) {
+        // Opening the mode took any share link; one followed later is here.
+        if (!fresh) await controller.openShared?.();
+        return;
+    }
     if (mode === 'games') {
         // A link to a game plays it; the sound waits for a click.
         controller.runSample(sample, { withSound: !initial });

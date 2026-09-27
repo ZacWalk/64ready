@@ -218,6 +218,12 @@ export class Cartridge {
         // Cartridge state
         this.enabled = false;
         this.ultimaxMode = false;
+        this.registerLocked = false;  // Control register ignores writes until reset
+
+        // Freezer cartridges (Action Replay, Atomic Power, Final Cartridge III)
+        this.ram = null;       // 8KB cartridge RAM
+        this.ramBase = 0;      // Where that RAM is mapped: $8000, $A000 or 0 (nowhere)
+        this.nmiLow = false;   // Cartridge is holding the C64's /NMI line low
 
         // EasyFlash-specific state
         this.easyFlashRAM = null;     // 256 bytes RAM at I/O-2 ($DF00-$DFFF)
@@ -249,7 +255,9 @@ export class Cartridge {
         }
 
         // Parse header
-        const headerLength = view.getUint32(CRT_HEADER.HEADER_LENGTH, false);
+        // Some old tools wrote $20 here, but still put the first CHIP at $40.
+        let headerLength = view.getUint32(CRT_HEADER.HEADER_LENGTH, false);
+        if (headerLength === 0x20) headerLength = CRT_HEADER.CHIPS_START;
         if (headerLength < CRT_HEADER.CHIPS_START || headerLength > data.byteLength) {
             console.error('Invalid CRT header length:', headerLength);
             return false;
@@ -337,6 +345,7 @@ export class Cartridge {
         this.enabled = true;
         this.currentBank = 0;
         this.ultimaxMode = (this.exrom === 1 && this.game === 0);
+        this.resetControlRegister();
 
         // Initialize EasyFlash-specific state
         if (this.hardwareType === CARTRIDGE_TYPE.EASYFLASH) {
@@ -352,6 +361,34 @@ export class Cartridge {
         this.updateBankMapping();
 
         return true;
+    }
+
+    //
+    // The reset line clears a freezer cartridge's control register, whatever
+    // lines the CRT header asks for, and unlocks every kind of register.
+    // @private
+    //
+    resetControlRegister() {
+        this.registerLocked = false;
+        this.ram = null;
+        this.ramBase = 0;
+        this.nmiLow = false;
+        if (this.isActionReplay()) {
+            this.ram = new Uint8Array(0x2000);
+            this.exrom = 0;
+            this.game = 1;
+            this.ultimaxMode = false;
+        } else if (this.hardwareType === CARTRIDGE_TYPE.FINAL_CARTRIDGE_III) {
+            this.exrom = 0;
+            this.game = 0;
+            this.ultimaxMode = false;
+        }
+    }
+
+    // Atomic Power is an Action Replay with one more memory mode.
+    isActionReplay() {
+        return this.hardwareType === CARTRIDGE_TYPE.ACTION_REPLAY
+            || this.hardwareType === CARTRIDGE_TYPE.ATOMIC_POWER;
     }
 
     //
@@ -379,6 +416,8 @@ export class Cartridge {
                 }
             }
         }
+        // An Action Replay's one ROM answers both chip selects.
+        if (this.romhBank === null && this.isActionReplay()) this.romhBank = this.romlBank;
     }
 
     //
@@ -403,6 +442,10 @@ export class Cartridge {
     //
     read(addr) {
         if (!this.enabled) return null;
+
+        if (this.ramBase && (addr & 0xE000) === this.ramBase && this.isMapped(addr)) {
+            return this.ram[addr & 0x1FFF];
+        }
 
         // Check ROML range ($8000-$9FFF): mapped whenever EXROM=0 or GAME=0
         if ((this.exrom === 0 || this.game === 0) && this.romlBank && addr >= 0x8000 && addr <= 0x9FFF) {
@@ -449,12 +492,9 @@ export class Cartridge {
     //
     write(addr, value) {
         if (this.banks.length === 0) return;
-        // WarpSpeed and Simons Basic can re-enable themselves after being turned off.
-        if (!this.enabled &&
-            this.hardwareType !== CARTRIDGE_TYPE.WARPSPEED &&
-            this.hardwareType !== CARTRIDGE_TYPE.SIMONS_BASIC) {
-            return;
-        }
+        // Most control registers still listen while the ROM is switched off, so
+        // software can switch it back on. The rest lock until the next reset.
+        if (this.registerLocked) return;
 
         // Handle bank switching based on cartridge type
         switch (this.hardwareType) {
@@ -479,6 +519,7 @@ export class Cartridge {
                         this.enabled = false;
                     } else {
                         const bank = ((value >> 3) & 0x07) | ((value & 0x01) << 3);
+                        this.enabled = true;
                         this.currentBank = bank;
                         this.updateBankMapping();
                     }
@@ -489,10 +530,9 @@ export class Cartridge {
                 // Super Games: Write to $DF00
                 if (addr === 0xDF00) {
                     this.currentBank = value & 0x03;
-                    // Bit 3 + Bit 2 both set = cartridge off
-                    if ((value & 0x0C) === 0x0C) {
-                        this.enabled = false;
-                    }
+                    // Bit 2 = cartridge off, bit 3 = lock the register
+                    this.enabled = (value & 0x04) === 0;
+                    this.registerLocked = (value & 0x08) !== 0;
                     this.updateBankMapping();
                 }
                 break;
@@ -520,6 +560,7 @@ export class Cartridge {
                     if (value & 0x80) {
                         this.enabled = false;
                     } else {
+                        this.enabled = true;
                         this.currentBank = value & 0x3F;
                         this.updateBankMapping();
                     }
@@ -527,20 +568,46 @@ export class Cartridge {
                 break;
 
             case CARTRIDGE_TYPE.FINAL_CARTRIDGE_III:
-                // Final Cartridge III: Write bank number + $40 to $DFFF
+                // Final Cartridge III: $DFFF. Bits 0-1 = bank, 4 = /EXROM,
+                // 5 = /GAME, 6 = /NMI, 7 = hide the register. Hiding it leaves
+                // the bank and lines as this write set them.
                 if (addr === 0xDFFF) {
                     this.currentBank = value & 0x03;
+                    this.exrom = (value >> 4) & 1;
+                    this.game = (value >> 5) & 1;
+                    this.nmiLow = (value & 0x40) === 0;
+                    this.registerLocked = (value & 0x80) !== 0;
+                    this.ultimaxMode = this.exrom === 1 && this.game === 0;
                     this.updateBankMapping();
                 }
                 break;
 
             case CARTRIDGE_TYPE.ACTION_REPLAY:
             case CARTRIDGE_TYPE.ATOMIC_POWER:
-                // Action Replay / Atomic Power: Write to $DE00
-                if (addr === 0xDE00) {
-                    this.currentBank = value & 0x03;
-                    // Additional control bits for freezer functionality
+                // Action Replay / Atomic Power: anywhere in $DE00-$DEFF.
+                // Bit 0 = /GAME low, 1 = /EXROM high, 2 = cartridge off until
+                // reset, 3-4 = bank, 5 = RAM in place of ROML, 6 = leave freeze
+                // mode (there is no freeze button here to enter it).
+                if (addr <= 0xDEFF) {
+                    this.currentBank = (value >> 3) & 0x03;
+                    if (this.hardwareType === CARTRIDGE_TYPE.ATOMIC_POWER && (value & 0xE7) === 0x22) {
+                        // 16K mode with the RAM in place of ROMH
+                        this.exrom = 0;
+                        this.game = 0;
+                        this.ramBase = 0xA000;
+                    } else {
+                        this.exrom = (value >> 1) & 1;
+                        this.game = (value & 1) ^ 1;
+                        this.ramBase = (value & 0x20) ? 0x8000 : 0;
+                    }
+                    if (value & 0x04) {
+                        this.enabled = false;
+                        this.registerLocked = true;
+                    }
+                    this.ultimaxMode = this.exrom === 1 && this.game === 0;
                     this.updateBankMapping();
+                } else if (this.enabled && this.ramBase) {
+                    this.ram[0x1F00 | (addr & 0xFF)] = value;
                 }
                 break;
 
@@ -626,6 +693,14 @@ export class Cartridge {
     }
 
     //
+    // Write to the cartridge's RAM where it appears in place of its ROM.
+    // @param {number} addr - Address written to, within the 8KB at ramBase
+    //
+    writeRAM(addr, value) {
+        this.ram[addr & 0x1FFF] = value;
+    }
+
+    //
     // Handle reads from I/O space (some cartridges use read for bank switching)
     // @param {number} addr - Address being read
     // @returns {number|null} Value to return, or null for normal read
@@ -648,8 +723,21 @@ export class Cartridge {
                 // This should be handled in the main read path
                 break;
 
+            case CARTRIDGE_TYPE.ACTION_REPLAY:
+            case CARTRIDGE_TYPE.ATOMIC_POWER:
+                // $DF00-$DFFF shows the last page of the RAM or selected bank
+                if (addr >= 0xDF00) {
+                    const offset = 0x1F00 | (addr & 0xFF);
+                    if (this.ramBase) return this.ram[offset];
+                    if (this.romlBank && offset < this.romlBank.size) {
+                        return this.romlBank.data[offset];
+                    }
+                }
+                break;
+
+            case CARTRIDGE_TYPE.FINAL_CARTRIDGE_III:
             case CARTRIDGE_TYPE.WARPSPEED:
-                // WarpSpeed mirrors ROM at $DE00-$DFFF
+                // These mirror ROM at $DE00-$DFFF
                 if (addr >= 0xDE00 && addr <= 0xDFFF) {
                     const offset = 0x1E00 + (addr & 0x1FF);
                     if (this.romlBank && offset < this.romlBank.size) {
@@ -697,6 +785,7 @@ export class Cartridge {
         this.exrom = this.headerExrom;
         this.game = this.headerGame;
         this.ultimaxMode = (this.exrom === 1 && this.game === 0);
+        this.resetControlRegister();
 
         // Reset EasyFlash-specific state
         if (this.hardwareType === CARTRIDGE_TYPE.EASYFLASH) {
@@ -765,6 +854,10 @@ export class Cartridge {
         this.currentBank = 0;
         this.romlBank = null;
         this.romhBank = null;
+        this.registerLocked = false;
+        this.ram = null;
+        this.ramBase = 0;
+        this.nmiLow = false;
         this.exrom = 1;
         this.game = 1;
     }

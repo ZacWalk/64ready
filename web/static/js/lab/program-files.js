@@ -32,13 +32,18 @@ const DRAFT_SAVE_DELAY_MS = 400;
 //   in this fragment is for this editor (the page has several)
 // @param {Function} [options.clearShare] - Take a restored program out of the
 //   address, so reloading brings back the visitor's own draft
-// @returns {{restore: Function, keepDraft: Function}}
+// @param {Function} [options.mayReplace] - () => true if the code in the editor
+//   may go, asking the visitor if need be
+// @param {Function} [options.onOpen] - Called when a file or a share link has
+//   replaced the code, which is then no longer the page's sample
+// @returns {{restore: Function, openShared: Function, keepDraft: Function}}
 //
 export function attachProgramFiles(editor, {
     draftKey, extension, fileName, buildPrg, openPrg, say, isPristine = () => false,
     shareUrl = fragment => `${location.origin}${location.pathname}#${fragment}`,
     ownsShare = () => true,
-    clearShare = () => history.replaceState(null, '', location.pathname + location.search)
+    clearShare = () => history.replaceState(null, '', location.pathname + location.search),
+    mayReplace = () => true, onOpen = () => {}
 }) {
     let saveTimer = null;
     // After a share link the visitor's own draft is out of sight. Until they
@@ -141,12 +146,24 @@ export function attachProgramFiles(editor, {
                 throw new Error('PRG files can only be opened in BASIC mode. Use LOAD mode to run binary PRG files.');
             }
             const text = isPrg ? openPrg(bytes) : new TextDecoder().decode(bytes);
+            if (!mayReplace()) return;
             editor.setValue(text.replace(/\r\n?/g, '\n'));
+            onOpen();
             say(`Opened ${file.name}.`);
         } catch (error) {
             say(`Could not open ${file.name}: ${error.message}`);
         }
     });
+
+    // The program in the address, if it is one for this editor and readable.
+    async function readShare() {
+        try {
+            if (ownsShare(location.hash)) return await decodeShareFragment(location.hash);
+        } catch (error) {
+            console.warn('Ignoring an unreadable share link:', error);
+        }
+        return null;
+    }
 
     //
     // Put a shared program (from the URL fragment) or the saved draft into an
@@ -155,12 +172,7 @@ export function attachProgramFiles(editor, {
     // @returns {Promise<string|null>} A message describing what was restored
     //
     async function restore() {
-        let shared = null;
-        try {
-            if (ownsShare(location.hash)) shared = await decodeShareFragment(location.hash);
-        } catch (error) {
-            console.warn('Ignoring an unreadable share link:', error);
-        }
+        const shared = await readShare();
         if (shared !== null) {
             clearShare();
             if (!editor.getValue()) {
@@ -178,6 +190,22 @@ export function attachProgramFiles(editor, {
     }
 
     //
+    // A share link followed once the editor is in use: ask before it replaces
+    // the visitor's code. Does nothing if the address holds no program.
+    //
+    async function openShared() {
+        const shared = await readShare();
+        if (shared === null) return;
+        clearShare();
+        const text = shared.replace(/\r\n?/g, '\n');
+        if (text === editor.getValue() || !mayReplace()) return;
+        sharedText = text;
+        editor.setValue(text);
+        onOpen();
+        say('Loaded a shared program. Press Run to try it.');
+    }
+
+    //
     // A link to a sample (#basic=balloon) puts that sample in the editor
     // instead of the visitor's draft. As after a share link, keep the draft
     // until they write code of their own.
@@ -186,5 +214,5 @@ export function attachProgramFiles(editor, {
         if (storage.get(draftKey)) sharedText = '';
     }
 
-    return { restore, keepDraft };
+    return { restore, openShared, keepDraft };
 }
