@@ -398,10 +398,11 @@
         <div class="mode-view load-view" id="mode-load" role="tabpanel" aria-labelledby="tab-load" data-mode-view="load">
             <div class="load-drop" id="loadDrop">
                 <p class="load-drop-title">Insert a disk, tape, program or cartridge</p>
-                <p>Drop a <code>.d64</code>, <code>.t64</code>, <code>.prg</code> or <code>.crt</code> file, or a
-                    <code>.zip</code> of them, here to look inside. Drop it on the screen to run it straight away.</p>
+                <p>Drop a disk (<code>.d64</code>, <code>.g64</code>, <code>.d81</code>), tape (<code>.tap</code>,
+                    <code>.t64</code>), program (<code>.prg</code>) or cartridge (<code>.crt</code>) here to look inside,
+                    or a <code>.zip</code> of them. Drop it on the screen to run it straight away.</p>
                 <p><button type="button" class="load-open" id="loadOpen">📂 Choose a file…</button></p>
-                <input type="file" id="loadPicker" accept=".d64,.t64,.prg,.p00,.crt,.zip" multiple hidden>
+                <input type="file" id="loadPicker" multiple hidden>
                 <p class="load-privacy">Your files stay in this browser. Nothing is uploaded.</p>
             </div>
 
@@ -419,6 +420,25 @@
                 </header>
                 <ol class="directory" id="directoryList" aria-label="Files on the disk"></ol>
                 <p class="media-note" id="driveNote"></p>
+            </section>
+
+            <section class="media-card tape-card" id="tapeCard" hidden aria-labelledby="tapeTitle">
+                <header class="media-card-header">
+                    <h2 id="tapeTitle"><span class="drive-led" aria-hidden="true"></span>Tape</h2>
+                    <div class="media-actions">
+                        <button type="button" data-tape-action="run" class="go"
+                                title="Rewind, then type LOAD and RUN on a fresh C64">▶ Load and run</button>
+                        <button type="button" data-tape-action="play" id="tapePlay" aria-pressed="false"
+                                title="Press or release PLAY, for a LOAD you typed or a game that asks for the tape">▶ Play</button>
+                        <button type="button" data-tape-action="rewind" title="Wind the tape back to the start">⏮ Rewind</button>
+                        <button type="button" data-tape-action="eject" title="Take the tape out">⏏ Eject</button>
+                    </div>
+                </header>
+                <div class="tape-transport">
+                    <input type="range" id="tapePosition" min="0" max="0" value="0" step="1" aria-label="Position on the tape">
+                    <span id="tapeCounter"></span>
+                </div>
+                <p class="media-note">The tape turns when the C64 starts its motor. Nothing can be saved to it.</p>
             </section>
 
             <section class="media-card cart-card" id="cartCard" hidden aria-labelledby="cartTitle">
@@ -451,7 +471,7 @@
                     <button type="button" data-sid="8580" aria-pressed="false">8580</button>
                 </div>
                 <label class="setting-row"><input type="checkbox" id="warpLoading" checked>
-                    Warp speed while the disk drive works</label>
+                    Warp speed while a disk or tape loads</label>
             </section>
             <a class="lab-output-link" href="#lab-screen">View C64 screen &uarr;</a>
         </div>
@@ -516,7 +536,7 @@
         </div>
         <div class="info-column" data-reading="panel">
             <h3>C64 games, disks &amp; hardware</h3>
-            <p>Play and modify five full assembly titles in <a href="{{ url_for('games') }}">C64 games with source</a>, drop your own <code>.d64</code>, <code>.t64</code>, <code>.prg</code> or <code>.crt</code> files on the screen, or explore the <a href="{{ url_for('hardware') }}">hardware bus diagram</a> and <a href="{{ url_for('sid') }}">SID sound chip player</a>.</p>
+            <p>Play and modify five full assembly titles in <a href="{{ url_for('games') }}">C64 games with source</a>, drop your own <code>.d64</code>, <code>.tap</code>, <code>.prg</code> or <code>.crt</code> files on the screen, or explore the <a href="{{ url_for('hardware') }}">hardware bus diagram</a> and <a href="{{ url_for('sid') }}">SID sound chip player</a>.</p>
         </div>
     </div>
 {% endif %}

@@ -38,9 +38,9 @@
 ; - $2800-$3BFF  sprites (pointers $A0-$EF)
 ; - $3C00-$3FFF  screen B
 ; - $4000-$9FFF  the program and its data
-; - $A000-$C4FF  the music, in the RAM under BASIC
-; - $C500-$CFFF  the rest of the program (the bosses)
-; - $E000-$FDFF  variables and tables, in the RAM under the KERNAL
+; - $A000-$C47F  the music, in the RAM under BASIC
+; - $C480-$CFFF  the rest of the program (the bosses)
+; - $E000-$FF9F  variables and tables, in the RAM under the KERNAL
 ; NOTE: $01 = $35 switches BASIC and the KERNAL out to use the RAM under
 ; them. The KERNAL's interrupt handler goes too, so the interrupts come
 ; straight through the vector at $FFFE, in RAM.
@@ -444,7 +444,7 @@ bl_vx       = $E2E0
 bl_vxf      = $E300
 bl_vy       = $E320
 bl_vyf      = $E340
-; $E360-$E3EF free (shots moved to $FD00 when MAX_SHOTS grew to 24)
+; $E360-$E380 is the star cache, below; $E381-$E3EF is free
 k_type      = $E3F0         ; power-ups
 k_x         = $E3F4
 k_xf        = $E3F8

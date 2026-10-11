@@ -232,6 +232,14 @@ cannot work. Other load-bearing details:
 LOAD mode watches `drive.activity` (bytes moved) for its busy light and its
 warp; `drive.ledOn` is true while a file is open.
 
+**The cassette deck is clocked, not trapped.** `datasette.js` plays a `.tap`
+into CIA 1's FLAG bit from `advanceHardware`, and only while the tape moves:
+- PLAY stops at every machine reset: at READY the KERNAL starts the motor of a
+  deck with PLAY down. LOAD mode presses it when the screen says PRESS PLAY.
+- The tape runs on for 30 ms after the motor stops; loaders rely on it.
+- `deck.loading` (warp) is false once pulses go unread, because many games
+  leave the motor on while they play.
+
 **Teaching comments only colour.** `comment-concepts.js` reads the convention
 (`== Title ==` cards; `TRY:`, `WATCH:` and `NOTE:` callouts; see
 [docs/emulator.md](docs/emulator.md)) and the editor paints cards on its

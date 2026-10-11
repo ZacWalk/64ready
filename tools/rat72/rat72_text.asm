@@ -864,6 +864,10 @@ card_ready:
         JSR print_big
         LDA loop
         BEQ cr_noloop
+        CMP #9              ; one digit: it stays at 9
+        BCC cr_digit
+        LDA #8
+cr_digit:
         CLC
         ADC #'1'
         STA txt_loop+5
@@ -1627,18 +1631,4 @@ ptl_c:
         BEQ pt_done
         JMP pt_line
 pt_done:
-        RTS
-
-; A (BCD) -> Y = its high digit, A = its low digit, as characters
-two_digits:
-        PHA
-        LSR
-        LSR
-        LSR
-        LSR
-        ORA #'0'
-        TAY
-        PLA
-        AND #$0F
-        ORA #'0'
         RTS

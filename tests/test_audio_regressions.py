@@ -380,6 +380,58 @@ def test_offsets_embedded_addresses_and_reserved_fields_are_checked(
     assert result
 
 
+def test_a_tune_may_use_the_cassette_buffer_and_screen(audio_context):
+    """Many PSIDs declare no free pages yet clear $0333-$07FF in their init."""
+    result = eval_json(
+        audio_context,
+        """(() => {
+            const program = [
+                0xa9, 0, 0xaa,
+                0x9d, 0x33, 0x03, 0x9d, 0, 4, 0x9d, 0, 5, 0x9d, 0, 6, 0x9d, 0, 7,
+                0xe8, 0xd0, 0xee, 0x60
+            ];
+            while (program.length < 32) program.push(0);
+            program.push(0xee, 0, 0x20, 0x60);
+            const machine = new C64Machine();
+            loadSidTune(machine, makeSid({program, play: 0x1020}));
+            const audio = new Int16Array(4096);
+            for (let i = 0; i < 10; i++) machine.runFrame(audio);
+            return {plays: machine.ram[0x2000], halted: machine.cpu.halted};
+        })()""",
+    )
+    assert result["plays"] >= 8
+    assert not result["halted"]
+
+
+def test_a_tune_that_only_hooks_0314_is_called(audio_context):
+    """With no play address, init may rely on the KERNAL's running timer IRQ."""
+    result = eval_json(
+        audio_context,
+        """(() => {
+            const program = [0xa9, 0x10, 0x8d, 0x14, 3, 0xa9, 0x10, 0x8d, 0x15, 3, 0x60];
+            while (program.length < 16) program.push(0);
+            program.push(0xee, 0, 0x20, 0xad, 0x0d, 0xdc,
+                0x68, 0xa8, 0x68, 0xaa, 0x68, 0x40);
+            const machine = new C64Machine();
+            loadSidTune(machine, makeSid({program, play: 0}));
+            const audio = new Int16Array(4096);
+            for (let i = 0; i < 10; i++) machine.runFrame(audio);
+            return machine.ram[0x2000];
+        })()""",
+    )
+    assert result >= 8
+
+
+def test_driver_uses_the_free_part_of_a_window_that_runs_into_rom(audio_context):
+    assert (
+        audio_context.eval(
+            """generatePsidDriver(parseSidFile(
+                makeSid({startPage: 0x38, pageLength: 0x97})), 0).addresses.nmi"""
+        )
+        == 0x3800
+    )
+
+
 def test_driver_obeys_declared_relocation_window(audio_context):
     result = eval_json(
         audio_context,
@@ -404,7 +456,7 @@ def test_driver_obeys_declared_relocation_window(audio_context):
         {"startPage": 0xFF},
         {"startPage": 0x10, "pageLength": 1},
         {"startPage": 0xA0, "pageLength": 1},
-        {"startPage": 0xCF, "pageLength": 2},
+        {"startPage": 0xD0, "pageLength": 2},
         {"address": 0x0314},
         {"address": 0xFFFA},
         {"address": 0x0100},

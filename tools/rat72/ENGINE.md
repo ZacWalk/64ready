@@ -35,7 +35,7 @@ from `$4000`, the music at `$A000`, and part 3 (the bosses and packed tables) fr
 | `$4000-$9FFF` | Program, part 2, and its data |
 | `$A000-$C47F` | Music |
 | `$C480-$CFFF` | Program, part 3 (boss logic, leg animation frames, and packed hardware tables) |
-| `$E000-$FDFF` | Variables and tables, in the RAM under the KERNAL |
+| `$E000-$FF9F` | Variables and tables, in the RAM under the KERNAL |
 
 `$01 = $35`: BASIC and KERNAL out, I/O in. Interrupts come through `$FFFE` (the address is also put
 in `$0314` for 64ready's test). `$D018` is `$18` for screen A, `$F8` for screen B.
@@ -101,8 +101,7 @@ in `$0314` for 64ready's test). `$D018` is `$18` for screen A, `$F8` for screen 
 - The cards (GET READY, WARNING, the boss's chip code and bar, game over, high scores) sit at
   the bottom of the same stack. At stage start, `draw_stage_intro` stamps the stage's accurate
   CPU specimen (non-solid tiles in `C_PROP_POOL`, rows 7-10) and a 3-line yellow/cyan blurb
-  (rows 12-14) directly into `SCREEN_A` and `COLORS` with a scrolling colour band (`band_rows=8`,
-  `band_left=36`), so they scroll cleanly off the left edge once `ST_PLAY` starts before the
+  (rows 12-14) directly into `SCREEN_A` and `COLORS` with a scrolling colour band (`band_rows=8`), so they scroll cleanly off the left edge once `ST_PLAY` starts before the
   first floor computer enters at column 78. During a boss fight, `card_boss` places dim blue
   assembly fragments for that CPU architecture in open sky around the boss. Shots and bullets
   recognise `BLUE`/`CYAN`/`YELLOW` backdrop text so they draw over it and restore it cleanly

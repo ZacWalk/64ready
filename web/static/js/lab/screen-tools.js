@@ -15,8 +15,7 @@
 // character ROM), never machine.read(), so it cannot disturb the program.
 //
 
-import { rom_chars } from '../emulator/roms.js';
-import { PALETTE, MODE_STANDARD_BITMAP, MODE_MULTICOLOR_BITMAP, MODE_EXTENDED_BACKGROUND } from '../emulator/vic-ii.js';
+import { vicFetch, PALETTE, MODE_STANDARD_BITMAP, MODE_MULTICOLOR_BITMAP, MODE_EXTENDED_BACKGROUND } from '../emulator/vic-ii.js';
 import { expandControlCodes } from '../emulator/basic-tokenizer.js';
 import { downloadBlob, storage } from './files.js';
 
@@ -79,7 +78,7 @@ export function inspectScreen(machine, x, y) {
     }
 
     const renderer = machine.vic.renderer;
-    const { screenAddr, charAddr, bitmapAddr, useCharROM } = renderer.getMemoryAddresses(machine);
+    const { screenAddr, charAddr, bitmapAddr } = renderer.getMemoryAddresses(machine);
     const mode = renderer.getGraphicsMode(machine);
     const offset = row * 40 + col;
     const cell = {
@@ -96,18 +95,16 @@ export function inspectScreen(machine, x, y) {
         return {
             ...base,
             area: 'bitmap',
-            screenByte: machine.ram[screenAddr + offset],
+            screenByte: vicFetch(machine, screenAddr + offset),
             bitmapAddress: bitmapAddr + offset * 8
         };
     }
 
-    const code = machine.ram[screenAddr + offset];
+    const code = vicFetch(machine, screenAddr + offset);
     const glyphCode = mode === MODE_EXTENDED_BACKGROUND ? code & 0x3F : code;
     const glyph = [];
     for (let line = 0; line < 8; line++) {
-        glyph.push(useCharROM
-            ? rom_chars[(charAddr & 0x0800) + glyphCode * 8 + line]
-            : machine.ram[(charAddr + glyphCode * 8 + line) & 0xFFFF]);
+        glyph.push(vicFetch(machine, charAddr + glyphCode * 8 + line));
     }
     const bgReg = mode === MODE_EXTENDED_BACKGROUND ? 0x021 + ((code >> 6) & 3) : 0x021;
     return {

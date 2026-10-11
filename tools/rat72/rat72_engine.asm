@@ -753,8 +753,8 @@ cs_d2:
 cs_last:
         STX copy_row
         RTS
-; Fills a whole screen (the one at A, high byte) from the stage, as at the
-; start of a stage: draws 40 columns into the other screen and copies them.
+; Fills both screens from the stage, as at the start of a stage, a column
+; at a time.
 fill_screen:
         LDA #0
         STA t8
@@ -771,8 +771,7 @@ fs_row:
         LDA scr_hi,X
         ADC #>SCREEN_A
         STA ptr+1
-        LDA scr_hi,X
-        ADC #>SCREEN_B
+        ADC #$38            ; screen B is $3800 after screen A
         STA ptr2+1
         LDY #0
         LDA colbuf,X

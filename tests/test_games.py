@@ -1826,3 +1826,382 @@ def test_karaja_ik_combat_and_active_opponent(c64):
         and result["flipDeltaX"] < 0
     )
     assert result["clashed"] and result["clashSpark"] and result["clashDist"] >= 30
+
+
+@pytest.fixture(scope="module")
+def game_probe(c64):
+    """probeGame(source): a running game whose routines can be called directly."""
+    c64.eval(
+        """
+        function probeGame(source, frames) {
+            const assembled = new Assembler().assemble(source);
+            const S = assembled.symbols;
+            const m = new C64Machine({ audioEnabled: false });
+            const cpu = m.cpu;
+            for (let f = 0; f < 300 && !atReady(m); f++) m.runFrame();
+            const inRom = pc => (pc >= 0xA000 && pc < 0xC000) || pc >= 0xE000;
+            for (let n = 20000; (cpu.P & 4) && inRom(cpu.PC) && n > 0; n--) cpu.step();
+            cpu.P &= ~(4 | 8);
+            m.loadCode(assembled.bytes, assembled.startAddress);
+            cpu.PC = assembled.startAddress;
+            const run = n => { for (let i = 0; i < n; i++) m.runFrame(); };
+            const press = (button, down) => m.setJoystickButton(2, button, down);
+            // JSR name with interrupts off; counts the calls it makes to `watch`.
+            const call = (name, X = 0, watch = null) => {
+                const saved = [cpu.PC, cpu.SP, cpu.P, cpu.A, cpu.X, cpu.Y];
+                const back = 0x02A7;
+                m.ram[0x100 + cpu.SP] = (back - 1) >> 8;
+                m.ram[0x100 + ((cpu.SP - 1) & 255)] = (back - 1) & 255;
+                cpu.SP = (cpu.SP - 2) & 255;
+                cpu.P = (cpu.P | 4) & ~8;
+                cpu.X = X;
+                cpu.PC = S[name];
+                let calls = 0;
+                for (let n = 0; n < 50000 && cpu.PC !== back; n++) {
+                    if (watch && cpu.PC === S[watch]) calls++;
+                    cpu.step();
+                }
+                if (cpu.PC !== back) throw new Error(name + ' did not return');
+                [cpu.PC, cpu.SP, cpu.P, cpu.A, cpu.X, cpu.Y] = saved;
+                return calls;
+            };
+            run(frames);
+            return { m, S, ram: m.ram, run, press, call };
+        }
+        """
+    )
+
+    def probe(filename, frames, body):
+        source = (GAMES_DIR / filename).read_text(encoding="utf-8")
+        return json.loads(
+            c64.eval(
+                "JSON.stringify((() => { const { m, S, ram, run, press, call } ="
+                f" probeGame({json.dumps(source)}, {frames}); {body} }})())"
+            )
+        )
+
+    return probe
+
+
+def test_rat72_title_takes_fire_after_256_frames(game_probe):
+    state = game_probe(
+        "rat72.asm",
+        80,
+        """
+        ram[S.STATE_T] = 2; ram[S.STATE_T + 1] = 1;
+        const title = ram[S.STATE];
+        press('fire', true); run(6); press('fire', false); run(24);
+        return { title, after: ram[S.STATE] };
+        """,
+    )
+    assert state["after"] != state["title"]
+
+
+RAT72_PLAY = """
+    press('fire', true); run(6); press('fire', false);
+    for (let f = 0; f < 250 && ram[S.STATE] !== S.ST_PLAY; f++) run(1);
+"""
+
+
+def test_rat72_last_ship_lost_as_the_stage_ends_is_game_over(game_probe):
+    result = game_probe(
+        "rat72.asm",
+        80,
+        RAT72_PLAY
+        + """
+        ram[S.SCROLL_X] = ram[S.STAGE_LEN];
+        ram[S.SCROLL_X + 1] = ram[S.STAGE_LEN + 1];
+        ram[S.LIVES] = 0; ram[S.P_ALIVE] = 0; ram[S.RESPAWN_IN] = 1;
+        call('DO_PLAY');
+        return { state: ram[S.STATE], over: S.ST_OVER };
+        """,
+    )
+    assert result["state"] == result["over"]
+
+
+def test_rat72_burst_never_fires_more_than_ten_bullets(game_probe):
+    counts = game_probe(
+        "rat72.asm",
+        80,
+        RAT72_PLAY
+        + """
+        return [0, 3, 4, 9].map(stage => {
+            ram[S.STAGE_INDEX] = stage;
+            return call('BURST', 0, 'SHOOT');
+        });
+        """,
+    )
+    assert counts == [6, 9, 10, 10]
+
+
+def test_rat72_skulls_are_thrown_back_and_vanish_at_the_edge(game_probe):
+    result = game_probe(
+        "rat72.asm",
+        80,
+        RAT72_PLAY
+        + """
+        const throwSkull = (aux, x) => {
+            for (let i = 0; i < 4; i++) ram[S.SK_T + i] = 0;
+            ram[S.E_AUX] = aux; ram[S.E_X] = x; ram[S.E_Y] = 90;
+            call('WRECK', 0);
+            const k = [0, 1, 2, 3].find(i => ram[S.SK_T + i]);
+            ram[S.SCROLLING] = 0;
+            return k;
+        };
+        const drift = aux => {
+            const k = throwSkull(aux, 100);
+            for (let f = 0; f < 10; f++) call('UPDATE_EFFECTS');
+            return ram[S.SK_X + k] - 100;
+        };
+        const faceLeft = drift(0xFF), faceRight = drift(1);
+        const k = throwSkull(1, 1);
+        for (let f = 0; f < 10; f++) call('UPDATE_EFFECTS');
+        return { faceLeft, faceRight, gone: ram[S.SK_T + k] === 0 };
+        """,
+    )
+    assert result == {"faceLeft": 5, "faceRight": -5, "gone": True}
+
+
+def test_rat72_left_over_snake_links_do_not_join_the_next_snake(game_probe):
+    result = game_probe(
+        "rat72.asm",
+        80,
+        RAT72_PLAY
+        + """
+        ram[S.EX] = 0; ram[S.E_X] = 50; ram[S.E_Y] = 60; ram[S.E_AUX] = 3;
+        ram[S.SNAKE_ON] = 0;
+        call('MV_FOLLOW', 0);
+        ram[S.SNAKE_ON] = 1;
+        for (let i = 0; i < 128; i++) { ram[S.TRAIL_X + i] = 199; ram[S.TRAIL_Y + i] = 120; }
+        call('MV_FOLLOW', 0);
+        return [ram[S.E_X], ram[S.E_Y]];
+        """,
+    )
+    assert result[0] <= 50 and result[1] == 60
+
+
+# Karaja: past the title, the bow and the pause before the first bout.
+KARAJA_BOUT = "press('fire', true); run(4); press('fire', false); run(170);"
+
+
+def test_karaja_flying_kick_strikes_only_in_its_own_window(game_probe):
+    timers = game_probe(
+        "karaja.asm",
+        40,
+        KARAJA_BOUT
+        + """
+        const timers = [];
+        const step = m.cpu.step.bind(m.cpu);
+        m.cpu.step = () => {
+            if (m.cpu.PC === S.RESOLVE_ATTACK && m.cpu.X === 0) timers.push(ram[S.F_TIMER]);
+            return step();
+        };
+        press('up', true); press('right', true); press('fire', true); run(2);
+        press('up', false); press('right', false); press('fire', false); run(24);
+        return timers;
+        """,
+    )
+    assert timers and max(timers) <= 13
+
+
+def test_karaja_rearms_fire_during_a_move(game_probe):
+    armed = game_probe(
+        "karaja.asm",
+        40,
+        KARAJA_BOUT
+        + """
+        press('fire', true); run(3);
+        const held = ram[S.FIRE_ARMED];
+        press('fire', false); run(2);
+        return { held, busy: ram[S.F_TIMER] > 0, released: ram[S.FIRE_ARMED] };
+        """,
+    )
+    assert armed == {"held": 0, "busy": True, "released": 1}
+
+
+def test_karaja_spark_and_shadow_stay_with_fighters_at_the_right_edge(game_probe):
+    result = game_probe(
+        "karaja.asm",
+        40,
+        KARAJA_BOUT
+        + """
+        ram[S.F_X] = 216; ram[S.F_X + 1] = 238; ram[S.F_Y + 1] = 10;
+        m.cpu.Y = 19;
+        call('TRIGGER_SPARK');
+        call('PLACE_FIGHTERS');
+        return [ram[S.SPARK_COL_X], ram[S.SHADOW_COL + 1]];
+        """,
+    )
+    assert result == [32, 32]
+
+
+def test_nishikado_shot_hits_an_alien_that_steps_onto_it(game_probe):
+    result = game_probe(
+        "nishikado.asm",
+        40,
+        """
+        press('fire', true); run(4); press('fire', false); run(60);
+        // The bottom-left alien, with a shot's tip in the top line of its cell:
+        // one step up would take the tip out of it.
+        const row = ram[S.FTOP] + 8, col = ram[S.FX];
+        const code = ram[0x400 + row * 40 + col];
+        const before = ram[S.ALIVE_COUNT];
+        const x = col * 8 + 24;
+        ram[S.SPR_XLO + S.S_SHOT] = x & 255;
+        ram[S.SPR_XHI + S.S_SHOT] = x >> 8;
+        ram[S.SPR_Y + S.S_SHOT] = 50 + row * 8;
+        ram[S.SPR_ON] |= 1 << S.S_SHOT;
+        call('MOVE_SHOT');
+        return {
+            onAlien: code >= S.C_ALIEN_A && code < S.C_BANG,
+            hits: before - ram[S.ALIVE_COUNT],
+            hitCell: ram[0x400 + row * 40 + col] !== code,
+            shotGone: !(ram[S.SPR_ON] & (1 << S.S_SHOT)),
+        };
+        """,
+    )
+    assert result == {"onAlien": True, "hits": 1, "hitCell": True, "shotGone": True}
+
+
+def test_rockfall_nothing_moves_once_the_player_is_out(game_probe):
+    scans = game_probe(
+        "rockfall.asm",
+        100,
+        """
+        press('fire', true); run(5); press('fire', false); run(150);
+        const scans = { alive: 0, out: 0 };
+        let mode = 'alive';
+        const step = m.cpu.step.bind(m.cpu);
+        m.cpu.step = () => {
+            if (m.cpu.PC === S.SCAN_CAVE) scans[mode]++;
+            // As if this turn's move had reached the exit.
+            if (mode === 'out' && m.cpu.PC === S.MOVE_PLAYER) ram[S.DONE] = 1;
+            return step();
+        };
+        run(30);
+        mode = 'out';
+        run(12);
+        return scans;
+        """,
+    )
+    assert scans["alive"] > 0
+    assert scans["out"] == 0
+
+
+SHIGERU_START = """
+    press('fire', true); run(4); press('fire', false);
+    for (let f = 0; f < 220 && !ram[S.GROUND_SPLIT]; f++) run(1);
+    // Clears the stage before `level` (0-2), then waits for play to begin.
+    const goToLevel = level => {
+        ram[S.LEVEL] = level - 1; ram[S.HERO_STATE] = 2; ram[S.STATE_TIMER] = 1;
+        for (let f = 0; f < 10 && ram[S.GROUND_SPLIT]; f++) run(1);
+        for (let f = 0; f < 300 && !ram[S.GROUND_SPLIT]; f++) run(1);
+        run(2);
+    };
+    const respawn = () => {
+        ram[S.HERO_STATE] = 1; ram[S.STATE_TIMER] = 1;
+        for (let f = 0; f < 20 && ram[S.HERO_STATE]; f++) run(1);
+    };
+"""
+
+
+def test_shigeru_checkpoint_restart_leaves_time_to_react(game_probe):
+    frames = game_probe(
+        "shigeru.asm",
+        40,
+        SHIGERU_START
+        + """
+        goToLevel(2);
+        ram[S.CHECKPOINT] = ram[S.CHECK_COL] = 59;
+        respawn();
+        if (ram[S.LEVEL] !== 2 || ram[S.HERO_STATE]) throw new Error(`level ${ram[S.LEVEL]}, state ${ram[S.HERO_STATE]}`);
+        let n = 0;
+        while (n < 100 && !ram[S.HERO_STATE]) { run(1); n++; }
+        return n;
+        """,
+    )
+    assert frames >= 40
+
+
+def test_shigeru_running_out_of_time_restarts_the_clock(game_probe):
+    result = game_probe(
+        "shigeru.asm",
+        40,
+        SHIGERU_START
+        + """
+        const clock = () => ram[S.TIME_LO] | (ram[S.TIME_HI] << 8);
+        ram[S.TIME_LO] = 0x77; ram[S.TIME_HI] = 0; ram[S.SECOND] = 40;
+        respawn();
+        const kept = clock();
+        ram[S.TIME_LO] = 1; ram[S.SECOND] = 1;
+        for (let f = 0; f < 10 && !ram[S.HERO_STATE]; f++) run(1);
+        const timedOut = ram[S.HERO_STATE];
+        respawn();
+        return { kept, timedOut, restarted: clock() === S.STAGE_TIME };
+        """,
+    )
+    assert result == {"kept": 0x77, "timedOut": 1, "restarted": True}
+
+
+def test_shigeru_every_twentieth_relic_and_the_last_life_are_counted(game_probe):
+    result = game_probe(
+        "shigeru.asm",
+        40,
+        SHIGERU_START
+        + """
+        const gained = [0x18, 0x19, 0x99].map(relics => {
+            ram[S.LIVES] = 3; ram[S.RELICS] = relics;
+            call('GOT_RELIC');
+            return ram[S.LIVES] - 3;
+        });
+        ram[S.LIVES] = 1;
+        respawn();
+        return { gained, lives: ram[S.LIVES], shown: ram[S.SCREEN + 40 + 37] - 48 };
+        """,
+    )
+    assert result == {"gained": [0, 1, 1], "lives": 0, "shown": 0}
+
+
+def test_shigeru_rope_stays_until_it_has_left_the_screen(game_probe):
+    result = game_probe(
+        "shigeru.asm",
+        40,
+        SHIGERU_START
+        + """
+        ram[S.ROPE_COUNT] = 1; ram[S.ROPE_COL] = 40;
+        return [-40, -16, 0, 200, 340].map(x => {
+            const cam = 39 * 16 - x;
+            ram[S.CAM_X] = cam & 255; ram[S.CAM_X + 1] = cam >> 8;
+            call('UPDATE_ROPE');
+            return ram[S.ROPE_ACTIVE];
+        });
+        """,
+    )
+    assert result == [0, 1, 1, 1, 0]
+
+
+def test_shigeru_every_obstacle_finds_a_free_slot(game_probe):
+    missed = game_probe(
+        "shigeru.asm",
+        40,
+        SHIGERU_START
+        + """
+        const missed = [];
+        for (let level = 0; level < 3; level++) {
+            if (level) goToLevel(level);
+            // Run through at full speed, out of reach of everything.
+            for (let f = 0; f < 1100 && ram[S.LEVEL] === level; f++) {
+                const px = ram[S.PX] | (ram[S.PX + 1] << 8);
+                if (px > 1900) break;
+                const next = px + 2;
+                ram[S.PX] = next & 255; ram[S.PX + 1] = next >> 8;
+                ram[S.PY] = 60; ram[S.VY_LO] = ram[S.VY_HI] = 0;
+                run(1);
+            }
+            for (let i = 0; i < ram[S.SPAWN_COUNT]; i++)
+                if (!ram[S.SPAWN_USED + i]) missed.push([level + 1, ram[S.SPAWN_COL + i]]);
+        }
+        return missed;
+        """,
+    )
+    assert missed == []

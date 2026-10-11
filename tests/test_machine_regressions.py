@@ -85,7 +85,8 @@ def test_bad_line_time_reaches_vic_and_both_cias(machine_context, display_enable
         }})()""",
     )
     assert result["cpuCycles"] == result["elapsed"]
-    assert result["timerCycles"] == [result["elapsed"]] * 4
+    # Loading and starting a timer takes 3 cycles before it counts
+    assert result["timerCycles"] == [result["elapsed"] - 3] * 4
     assert result["rasterCycles"] == result["elapsed"] % 19656
     assert result["rasterIRQ"], "A visible display must not suppress raster IRQ 300"
 
@@ -110,7 +111,36 @@ def test_short_cia_periods_catch_up_across_stolen_cycles(machine_context):
             };
         })()""",
     )
-    assert result == {"underflows": 10, "timerA": 3, "timerB": 10}
+    assert result == {"underflows": 9, "timerA": 2, "timerB": 11}
+
+
+@pytest.mark.parametrize("base", [0xDC00, 0xDD00])
+@pytest.mark.parametrize("timer", [0, 1])
+def test_cia_timers_start_late_and_never_read_zero(machine_context, base, timer):
+    # Tape loaders decrypt games with these values. Judge Dredd is one.
+    result = eval_json(
+        machine_context,
+        f"""(() => {{
+            const m = regressionMachine();
+            const low = {base + 4 + 2 * timer}, control = {base + 14 + timer};
+            const cia = {"m.cia1" if base == 0xDC00 else "m.cia2"};
+            const next = count => Array.from({{length: count}}, () => {{
+                const value = m.read(low);
+                m.tickTimer{"AB"[timer]}(cia, 1);
+                return value;
+            }});
+            m.write(low, 3);
+            m.write(low + 1, 0);
+            m.write(control, 0x11);
+            const loaded = next(12);
+            m.write(control, 0);
+            m.write(low, 9);
+            m.write(control, 1);
+            return {{loaded, resumed: next(4)}};
+        }})()""",
+    )
+    assert result["loaded"] == [3, 3, 3, 3, 2, 1, 3, 3, 2, 1, 3, 3]
+    assert result["resumed"] == [2, 2, 2, 1]
 
 
 def test_frame_budgets_do_not_discard_raster_overshoot(machine_context):
@@ -434,6 +464,7 @@ def test_cpu_pla_memory_layout(machine_context, exrom, game, port, layout):
             m.ram[0x1000] = 0x51;
             m.ram[0xC000] = 0x52;
             m.writeIO(0xD000, 0x66);
+            m.write(0, 0x2F);
             m.write(1, {port});
             const expected = Array.from({json.dumps(layout)}, (kind, i) => {{
                 const addr = addresses[i];
@@ -656,6 +687,21 @@ def test_cli_and_plp_delay_pending_irq_by_one_instruction(machine_context):
     assert result == {"afterCliNext": {"pc": 0x0203, "a": 0x42}, "irqPC": 0x0300}
 
 
+def test_arr_corrects_both_digits_in_decimal_mode(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            m.loadCode([0x6B, 0x99], 0x0200);
+            m.cpu.A = 0xFF;
+            m.cpu.P = 0x2C;
+            m.cpu.step();
+            return [m.cpu.A, m.cpu.P & 1];
+        })()""",
+    )
+    assert result == [0xA2, 1]
+
+
 def test_shy_uses_base_high_byte_on_page_crossing(machine_context):
     result = eval_json(
         machine_context,
@@ -687,6 +733,7 @@ def test_step_advances_cia_timers_and_raster_irq(machine_context):
             m.vic.rasterCycle = 60;
             m.vic.lastRasterLine = 0;
             m.step(); // JMP $0200 (3 cycles) -> crosses to raster line 1
+            m.step(); // Timer A starts counting after 3 cycles
             return {
                 rasterLine: m.peek(0xD012),
                 rasterIRQ: !!(m.vic.irqStatus & 1),
@@ -1075,3 +1122,143 @@ def test_moving_the_raster_compare_onto_the_current_line_matches(machine_context
         })()""",
     )
     assert result == {"line": 100, "seen": [0, 1, 0]}
+
+
+def build_crt(chips: list[tuple], hw_type: int = 0, exrom: int = 0, game: int = 0):
+    """A CRT file from (bank, address, declared size, packet length, bytes) chips."""
+    data = bytearray(b"C64 CARTRIDGE   " + (0x40).to_bytes(4, "big"))
+    data += (0x100).to_bytes(2, "big") + hw_type.to_bytes(2, "big")
+    data += bytes([exrom, game]) + bytes(0x40 - 0x1A)
+    for bank, address, size, packet, rom in chips:
+        data += b"CHIP" + packet.to_bytes(4, "big") + bytes(2)
+        for word in (bank, address, size):
+            data += word.to_bytes(2, "big")
+        data += rom
+    return list(data)
+
+
+def boot_crt(context, data: list[int], setup: str = "") -> None:
+    context.eval(
+        f"""var m = new C64Machine({{audioEnabled: false}});
+        var inserted = m.loadCartridge(new Uint8Array({data}).buffer);
+        {setup}"""
+    )
+
+
+@pytest.mark.parametrize("packet", [0, 0x2000, 0x4010])
+def test_a_wrong_chip_packet_length_does_not_lose_the_next_chip(
+    machine_context, packet
+):
+    data = build_crt(
+        [
+            (0, 0x8000, 0x2000, packet, bytes([0x11]) * 0x2000),
+            (0, 0xA000, 0x2000, 0x2010, bytes([0x22]) * 0x2000),
+        ]
+    )
+    boot_crt(machine_context, data)
+    assert machine_context.eval("inserted") is True
+    assert machine_context.eval("m.read(0x9FFF)") == 0x11
+    assert machine_context.eval("m.read(0xA000)") == 0x22
+
+
+def test_a_chip_cut_short_at_8k_is_kept_and_an_odd_cut_is_refused(machine_context):
+    whole = build_crt([(0, 0x8000, 0x4000, 0x4010, bytes([0x33]) * 0x2000)], game=1)
+    boot_crt(machine_context, whole)
+    assert machine_context.eval("inserted") is True
+    assert machine_context.eval("m.read(0x9FFF)") == 0x33
+
+    machine_context.eval(
+        f"var refused = new Cartridge().load(new Uint8Array({whole[:-100]}).buffer)"
+    )
+    assert machine_context.eval("refused") is False
+
+
+def test_a_bare_rom_dump_loads_only_with_the_autostart_mark(machine_context):
+    rom = [0x09, 0x80, 0x09, 0x80, 0xC3, 0xC2, 0xCD, 0x38, 0x30] + [0xEA] * 0x1FF7
+    boot_crt(machine_context, rom)
+    assert machine_context.eval("inserted") is True
+    assert machine_context.eval("m.read(0x8004)") == 0xC3
+
+    rom[4] = 0
+    machine_context.eval(
+        f"var refused = new Cartridge().load(new Uint8Array({rom}).buffer)"
+    )
+    assert machine_context.eval("refused") is False
+
+
+def test_a_cartridge_starts_from_power_on_ram_and_port(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            const without = [m.ram[0], m.ram[0x1040]];
+            m.loadCartridge(regressionCRT());
+            return {without, port: m.ram[0], stripes: [m.ram[0x1000], m.ram[0x1040]]};
+        })()""",
+    )
+    assert result == {"without": [0x2F, 0], "port": 0, "stripes": [0, 0xFF]}
+
+
+def test_the_vic_sees_ultimax_rom_and_no_character_rom(machine_context):
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const m = regressionMachine();
+            m.loadCartridge(regressionCRT());
+            m.ram[0x1008] = 0x81;
+            const ultimax = [vicFetch(m, 0x3000), vicFetch(m, 0x1008)];
+            m.cartridge.setLines(0, 0);
+            m.updateCartridgeMapping();
+            m.ram[0x3000] = 0x42;
+            return {ultimax, normal: [vicFetch(m, 0x3000), vicFetch(m, 0x1008)],
+                glyph: rom_chars[8]};
+        })()""",
+    )
+    assert result["ultimax"] == [0x5A, 0x81]
+    assert result["normal"] == [0x42, result["glyph"]]
+
+
+def test_epyx_fastload_hides_itself_and_io_brings_it_back(machine_context):
+    rom = bytes([0x44]) * 0x2000
+    data = build_crt([(0, 0x8000, 0x2000, 0x2010, rom)], hw_type=10, game=1)
+    boot_crt(machine_context, data, "m.write(0x8000, 0x99);")
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const on = m.read(0x8000);
+            m.cpu.cycles += 1000;
+            const hidden = m.read(0x8000);
+            m.read(0xDE00);
+            return [on, hidden, m.read(0x8000), m.read(0xDF00)];
+        })()""",
+    )
+    assert result == [0x44, 0x99, 0x44, 0x44]
+
+
+def test_westermann_drops_to_8k_on_an_io2_read(machine_context):
+    data = build_crt([(0, 0x8000, 0x4000, 0x4010, bytes([0x55]) * 0x4000)], hw_type=11)
+    boot_crt(machine_context, data, "m.write(1, 7); m.write(0, 0x2F);")
+    result = eval_json(
+        machine_context,
+        "[m.read(0xA000), m.read(0xDF00), m.read(0xA000), m.read(0x8000)]",
+    )
+    assert result[0] == 0x55
+    assert result[2] != 0x55
+    assert result[3] == 0x55
+
+
+def test_super_snapshot_5_mirrors_its_selected_bank_at_io1(machine_context):
+    chips = [
+        (bank, 0x8000, 0x4000, 0x4010, bytes([0x60 + bank]) * 0x4000)
+        for bank in range(4)
+    ]
+    boot_crt(machine_context, build_crt(chips, hw_type=20, exrom=1, game=1))
+    result = eval_json(
+        machine_context,
+        """(() => {
+            const first = m.read(0xDE00);
+            m.write(0xDE00, 0x06);
+            return [first, m.read(0xDE00), m.read(0x8000)];
+        })()""",
+    )
+    assert result == [0x60, 0x61, 0x61]

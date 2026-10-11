@@ -102,22 +102,35 @@ nothing is uploaded.
 
 | File | Goes |
 |------|------|
-| `.d64` | In drive 8 (35 or 40 tracks) |
-| `.t64` | In drive 8, read only |
+| `.d64` | In drive 8 (35, 40 or 42 tracks; a copy cut short is filled out with empty sectors) |
+| `.lnx`, zipcode | Unpacked to a disk in drive 8. A zipcode disk is four files, `1!name` to `4!name`: drop all four, or a `.zip` of them |
+| `.g64` | Decoded to a disk in drive 8, if it has no copy protection |
+| `.d71`, `.d81`, `.t64` | In drive 8, read only |
+| `.tap` | In the cassette deck |
 | `.prg`, `.p00` | On a blank disk of its own, in drive 8 |
 | `.crt` | Into the cartridge port; the C64 restarts with it |
 | `.zip` | Its best file goes in; the others go on the shelf |
 
+A damaged file in a `.zip` does not stop the others. NIB, D80 and
+other formats the emulator cannot read are named in the message.
+
 - **The directory** is drawn in the C64's own font, with buttons beside each
   file:
   - **Run** types `LOAD"NAME",8,1` and `RUN` on a fresh C64. It is offered
-    for programs that load at `$0801`, the start of BASIC.
+    for programs that load at `$0801`, the start of BASIC, or that load lower
+    and put a BASIC line there.
   - **Load** only loads, and says how to start what it loaded.
 - **Drive buttons**:
   - **Run first program** types `LOAD"*",8,1` and `RUN`.
   - **LOAD"$"** lists the disk on the C64 itself.
   - **.d64** downloads the disk, including anything saved to it.
   - **Eject** empties the drive.
+- **Tape buttons**:
+  - **Load and run** rewinds, types `LOAD` and `RUN`, and presses PLAY when the
+    C64 asks.
+  - **Play**, **Rewind** and the position slider are for a `LOAD` you type
+    yourself, a tape with several programs, or a game that loads its next level.
+    For the other side of a tape, open it from the shelf: the C64 carries on.
 - **Saving**: programs that `SAVE` to a disk stay on it, and the shelf keeps the
   changed disk. A disk made for a program file, or the built-in disk, becomes
   a disk of your own the first time something is saved to it.
@@ -127,7 +140,8 @@ nothing is uploaded.
 - **Machine**:
   - PAL (50 frames a second) or NTSC (60); changing it restarts the C64.
   - A 6581 or 8580 SID.
-  - Warp speed while the drive works.
+  - Warp speed while a disk or tape loads. Turn it off to hear a loader's music
+    as it should be.
 
 ### The 64READY disk
 
@@ -143,6 +157,13 @@ way C64 owners loaded everything: by name, from a disk.
 [gen_demo_disk.py](../tools/gen_demo_disk.py) builds it with the site's own
 assembler, tokenizer and disk code. Rebuild it with `.\dd.ps1 gen` after
 changing a game or a sample; a test checks that the published disk is current.
+
+### The cassette deck
+
+A `.tap` file records every pulse on a tape, and the deck plays them to the C64
+at the right moments. The KERNAL and the game's own fast loader do the reading,
+so most turbo tapes work. The motor and the PLAY switch are connected; the
+write line is not, so `SAVE` to tape writes nothing.
 
 ### The disk drive
 

@@ -91,10 +91,12 @@ do_title:
         BCC tt_go
         JMP title_start
 tt_go:
+        LDA state_t+1       ; deaf to fire for the first 30 frames
+        BNE tt_ready
         LDA state_t
-        ORA state_t+1
         CMP #30
         BCC tt_wait
+tt_ready:
         LDA joy_new
         AND #JOY_FIRE
         BEQ tt_wait
@@ -346,6 +348,8 @@ sr_wait:
 
 do_play:
         JSR update_world
+        LDA scrolling       ; stopped: that was the last ship
+        BEQ sp_on
         ; the end of the stage: the arena
         LDA scroll_x+1
         CMP stage_len+1

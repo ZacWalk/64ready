@@ -468,6 +468,7 @@ def test_p00_and_media_detection(images):
                     detectMedia('game.p01', [0, 0, 0]),
                     detectMedia('notes.txt', [0x41, 0x42]),
                     detectMedia('empty.prg', []),
+                    detectMedia('tape.tap', Array.from('C64-TAPE-RAW', (c) => c.charCodeAt(0))),
                 ],
             };
         })()""",
@@ -485,7 +486,37 @@ def test_p00_and_media_detection(images):
         "p00",
         None,
         None,
+        "tap",
     ]
+
+
+def test_disks_cut_short_or_with_extra_tracks_still_open(images):
+    result = eval_json(
+        images,
+        """(() => {
+            const disk = D64Image.blank('X', '01');
+            disk.writeFile('GAME', [0x01, 0x08, 0xAA], 'PRG');
+            const bytes = disk.toBytes();
+            const long = new Uint8Array(205312);
+            long.set(bytes);
+            const short = D64Image.fromBytes(bytes.slice(0, 152064));
+            const refused = size => {
+                try { D64Image.fromBytes(new Uint8Array(size)); return false; } catch { return true; }
+            };
+            return {
+                names: [short, D64Image.fromBytes(long)].map(i => i.directory().map(e => e.text)),
+                saved: short.toBytes().length,
+                lastSector: D64Image.fromBytes(long).sectorOffset(42, 16),
+                refused: [refused(152000), refused(256 * 300)],
+            };
+        })()""",
+    )
+    assert result == {
+        "names": [["GAME"], ["GAME"]],
+        "saved": 174848,
+        "lastSector": 205312 - 256,
+        "refused": [True, True],
+    }
 
 
 def zip_bytes(entries, compression=zipfile.ZIP_STORED):
@@ -502,7 +533,7 @@ def unzip_result(ctx, data, options="{}"):
         f"""
         var unzipped = null, unzipError = null;
         unzip(zipBytes, {options}).then(
-            (files) => {{ unzipped = files.map((f) => [f.name, Array.from(f.bytes)]); }},
+            (files) => {{ unzipped = files.map((f) => [f.name, f.error ? f.error.message : Array.from(f.bytes)]); }},
             (error) => {{ unzipError = String(error.message); }});
         """
     )
@@ -545,7 +576,9 @@ def test_unzip_refuses_bombs_corruption_and_unknown_methods(images):
     )
     assert "more than" in limit["error"]
     assert "2 entries" in entries["error"]
-    assert "CRC" in crc["error"]
+    assert crc["error"] is None
+    assert "CRC" in crc["files"][0][1]
+    assert crc["files"][1] == ["b.prg", [0x01, 0x08] * 100]
     assert "method 12" in method["error"]
     # py_mini_racer has no DecompressionStream; a browser inflates these
     assert "DecompressionStream" in deflated["error"]

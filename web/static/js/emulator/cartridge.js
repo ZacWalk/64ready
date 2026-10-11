@@ -163,6 +163,44 @@ export const MEMORY_CONFIG = {
     MODE_OFF: { exrom: 1, game: 1, romlAddr: null, romhAddr: null }
 };
 
+// The Epyx FastLoad's capacitor hides the ROM this long after its last use
+const EPYX_CAPACITOR_CYCLES = 512;
+
+// ============================================================================
+// RAW ROM DUMPS
+// ============================================================================
+
+// "CBM80" in PETSCII, which the KERNAL looks for at $8004 before starting a
+// cartridge
+const AUTOSTART_MARK = [0xC3, 0xC2, 0xCD, 0x38, 0x30];
+
+//
+// Some .crt files are a bare ROM dump. A 4KB, 8KB or 16KB one that starts
+// with the autostart mark can only be a generic cartridge at $8000; anything
+// larger needs bank switching that nothing in the file describes.
+//
+function isRawCartridge(bytes) {
+    return [0x1000, 0x2000, 0x4000].includes(bytes.length)
+        && AUTOSTART_MARK.every((byte, i) => bytes[4 + i] === byte);
+}
+
+// A bare ROM dump as the CRT file it should have been.
+function wrapRawCartridge(rom) {
+    const file = new Uint8Array(CRT_HEADER.CHIPS_START + CHIP_HEADER.ROM_DATA + rom.length);
+    const view = new DataView(file.buffer);
+    const chip = CRT_HEADER.CHIPS_START;
+    file.set([...CRT_SIGNATURE].map(ch => ch.charCodeAt(0)));
+    view.setUint32(CRT_HEADER.HEADER_LENGTH, CRT_HEADER.CHIPS_START);
+    file[CRT_HEADER.VERSION] = 1;
+    file[CRT_HEADER.GAME] = rom.length === 0x4000 ? 0 : 1;
+    file.set([0x43, 0x48, 0x49, 0x50], chip);  // "CHIP"
+    view.setUint32(chip + CHIP_HEADER.PACKET_LENGTH, CHIP_HEADER.ROM_DATA + rom.length);
+    view.setUint16(chip + CHIP_HEADER.LOAD_ADDRESS, 0x8000);
+    view.setUint16(chip + CHIP_HEADER.ROM_SIZE, rom.length);
+    file.set(rom, chip + CHIP_HEADER.ROM_DATA);
+    return file.buffer;
+}
+
 // ============================================================================
 // CHIP BANK CLASS
 // ============================================================================
@@ -221,7 +259,8 @@ export class Cartridge {
         this.registerLocked = false;  // Control register ignores writes until reset
 
         // Freezer cartridges (Action Replay, Atomic Power, Final Cartridge III)
-        this.ram = null;       // 8KB cartridge RAM
+        this.ram = null;       // Cartridge RAM, in 8KB banks
+        this.ramBank = 0;      // Which of them is mapped
         this.ramBase = 0;      // Where that RAM is mapped: $8000, $A000 or 0 (nowhere)
         this.nmiLow = false;   // Cartridge is holding the C64's /NMI line low
 
@@ -229,6 +268,10 @@ export class Cartridge {
         this.easyFlashRAM = null;     // 256 bytes RAM at I/O-2 ($DF00-$DFFF)
         this.easyFlashJumper = false; // EasyFlash jumper (active = boot mode)
         this.easyFlashControl = 0;    // Control register at $DE02
+
+        // Epyx FastLoad: the cycle its capacitor charges and hides the ROM,
+        // or null until the first access after a reset
+        this.epyxOffCycle = null;
     }
 
     //
@@ -241,6 +284,7 @@ export class Cartridge {
             console.error('CRT file too short for header');
             return false;
         }
+        if (isRawCartridge(new Uint8Array(data))) data = wrapRawCartridge(new Uint8Array(data));
         const view = new DataView(data);
         const bytes = new Uint8Array(data);
 
@@ -305,29 +349,36 @@ export class Cartridge {
             const loadAddress = view.getUint16(offset + CHIP_HEADER.LOAD_ADDRESS, false);
             const romSize = view.getUint16(offset + CHIP_HEADER.ROM_SIZE, false);
 
-            // Sanity-check sizes from the (potentially malformed) file before
-            // we slice. A 16KB ROM bank is the C64 maximum; the packet must be
-            // at least the CHIP header plus rom data and must not run past EOF.
+            // Sanity-check the size from the (potentially malformed) file
+            // before we slice. A 16KB ROM bank is the C64 maximum.
             if (romSize === 0 || romSize > 0x4000) {
                 console.error(`Invalid CHIP ROM size ${romSize} at offset ${offset}`);
                 break;
             }
-            if (packetLength < CHIP_HEADER.ROM_DATA + romSize ||
-                offset + packetLength > data.byteLength) {
-                console.error(`Invalid CHIP packet length ${packetLength} at offset ${offset}`);
+            // Dumps in circulation get the packet length wrong, or declare
+            // 16KB and hold 8KB. The packet length counts only where another
+            // packet or the end of the file follows it; a last ROM cut short
+            // at a whole 4KB is kept as the smaller ROM it is.
+            const dataStart = offset + CHIP_HEADER.ROM_DATA;
+            const size = Math.min(romSize, data.byteLength - dataStart);
+            if (size === 0 || (size < romSize && size % 0x1000 !== 0)) {
+                console.error(`Truncated CHIP ROM at offset ${offset}`);
                 break;
             }
+            const packetEnd = offset + packetLength;
+            const packetFits = packetEnd >= dataStart + size && (packetEnd === data.byteLength ||
+                String.fromCharCode(...bytes.subarray(packetEnd, packetEnd + 4)) === 'CHIP');
 
             const bank = new ChipBank();
             bank.type = chipType;
             bank.bankNumber = bankNumber;
             bank.loadAddress = loadAddress;
-            bank.size = romSize;
-            bank.data = bytes.slice(offset + CHIP_HEADER.ROM_DATA, offset + CHIP_HEADER.ROM_DATA + romSize);
+            bank.size = size;
+            bank.data = bytes.slice(dataStart, dataStart + size);
 
             this.banks.push(bank);
 
-            offset += packetLength;
+            offset = packetFits ? packetEnd : dataStart + size;
         }
 
         if (this.banks.length === 0) {
@@ -364,25 +415,47 @@ export class Cartridge {
     }
 
     //
-    // The reset line clears a freezer cartridge's control register, whatever
-    // lines the CRT header asks for, and unlocks every kind of register.
+    // The reset line clears a cartridge's control register, whatever lines
+    // the CRT header asks for (many say both are inactive), and unlocks every
+    // kind of register.
     // @private
     //
     resetControlRegister() {
         this.registerLocked = false;
         this.ram = null;
+        this.ramBank = 0;
         this.ramBase = 0;
         this.nmiLow = false;
-        if (this.isActionReplay()) {
-            this.ram = new Uint8Array(0x2000);
-            this.exrom = 0;
-            this.game = 1;
-            this.ultimaxMode = false;
-        } else if (this.hardwareType === CARTRIDGE_TYPE.FINAL_CARTRIDGE_III) {
-            this.exrom = 0;
-            this.game = 0;
-            this.ultimaxMode = false;
+        this.epyxOffCycle = null;
+        switch (this.hardwareType) {
+            case CARTRIDGE_TYPE.ACTION_REPLAY:
+            case CARTRIDGE_TYPE.ATOMIC_POWER:
+                this.ram = new Uint8Array(0x2000);
+                this.setLines(0, 1);
+                break;
+            case CARTRIDGE_TYPE.KCS_POWER:
+                this.ram = new Uint8Array(0x80);
+                this.setLines(0, 0);
+                break;
+            case CARTRIDGE_TYPE.SUPER_SNAPSHOT_5:
+                this.ram = new Uint8Array(0x8000);
+                this.ramBase = 0x8000;
+                this.setLines(1, 0);
+                break;
+            case CARTRIDGE_TYPE.FINAL_CARTRIDGE_I:
+            case CARTRIDGE_TYPE.FINAL_CARTRIDGE_III:
+            case CARTRIDGE_TYPE.WESTERMANN:
+            case CARTRIDGE_TYPE.COMAL_80:
+                this.setLines(0, 0);
+                break;
         }
+    }
+
+    // Drive the /EXROM and /GAME lines (0 = active).
+    setLines(exrom, game) {
+        this.exrom = exrom;
+        this.game = game;
+        this.ultimaxMode = exrom === 1 && game === 0;
     }
 
     // Atomic Power is an Action Replay with one more memory mode.
@@ -400,7 +473,9 @@ export class Cartridge {
         this.romhBank = null;
 
         for (const bank of this.banks) {
-            if (bank.bankNumber === this.currentBank) {
+            // Zaxxon switches its ROMH only
+            const fixed = this.hardwareType === CARTRIDGE_TYPE.ZAXXON && bank.loadAddress === 0x8000;
+            if (fixed || bank.bankNumber === this.currentBank) {
                 if (bank.loadAddress === 0x8000) {
                     this.romlBank = bank;
                     // For 16KB banks (size 16384), the same bank also provides ROMH
@@ -416,8 +491,11 @@ export class Cartridge {
                 }
             }
         }
-        // An Action Replay's one ROM answers both chip selects.
-        if (this.romhBank === null && this.isActionReplay()) this.romhBank = this.romlBank;
+        // An Action Replay's or Ocean's one ROM answers both chip selects.
+        if (this.isActionReplay() || this.hardwareType === CARTRIDGE_TYPE.OCEAN_TYPE_1) {
+            this.romhBank ??= this.romlBank;
+            this.romlBank ??= this.romhBank;
+        }
     }
 
     //
@@ -438,47 +516,50 @@ export class Cartridge {
     //
     // Read a byte from cartridge ROM
     // @param {number} addr - Address to read (0x0000-0xFFFF)
+    // @param {boolean} [sideEffects] - A CPU read, which some cartridges
+    //   watch, rather than one for display or by the VIC-II
+    // @param {number} [cycle] - The CPU cycle of that read
     // @returns {number|null} Byte value or null if not mapped
     //
-    read(addr) {
+    read(addr, sideEffects = false, cycle = 0) {
         if (!this.enabled) return null;
 
-        if (this.ramBase && (addr & 0xE000) === this.ramBase && this.isMapped(addr)) {
-            return this.ram[addr & 0x1FFF];
-        }
-
-        // Check ROML range ($8000-$9FFF): mapped whenever EXROM=0 or GAME=0
-        if ((this.exrom === 0 || this.game === 0) && this.romlBank && addr >= 0x8000 && addr <= 0x9FFF) {
-            const offset = addr - 0x8000;
-            if (offset < this.romlBank.size) {
-                return this.romlBank.data[offset];
+        if (sideEffects && addr < 0xA000) {
+            if (this.hardwareType === CARTRIDGE_TYPE.ZAXXON) {
+                // Where the CPU reads ROML ($8000 or $9000) selects the ROMH bank
+                this.currentBank = (addr >> 12) & 1;
+                this.updateBankMapping();
+            } else if (this.hardwareType === CARTRIDGE_TYPE.EPYX_FASTLOAD) {
+                if (this.epyxOffCycle !== null && cycle > this.epyxOffCycle) {
+                    this.enabled = false;
+                    return null;
+                }
+                this.epyxOffCycle = cycle + EPYX_CAPACITOR_CYCLES;
             }
         }
 
-        // Check ROMH range ($A000-$BFFF in 16K mode, $E000-$FFFF in Ultimax mode)
+        if (this.ramBase && (addr & 0xE000) === this.ramBase && this.isMapped(addr)) {
+            return this.ram[(this.ramBank << 13) | (addr & 0x1FFF)];
+        }
+
+        // ROML ($8000-$9FFF): mapped whenever EXROM=0 or GAME=0. A ROM smaller
+        // than its window repeats through it.
+        if ((this.exrom === 0 || this.game === 0) && this.romlBank && addr >= 0x8000 && addr <= 0x9FFF) {
+            return this.romlBank.data[(addr - 0x8000) % this.romlBank.size];
+        }
+
+        // ROMH ($A000-$BFFF in 16K mode, $E000-$FFFF in Ultimax mode)
         if (this.romhBank && this.game === 0) {
+            // A 16KB bank holds ROMH in its second half
+            const half = this.romhBank.size === 16384 ? 0x2000 : 0;
             if (this.exrom === 0 && addr >= 0xA000 && addr <= 0xBFFF) {
-                // For 16KB banks loaded at $8000, ROMH data is at offset $2000
-                if (this.romhBank.loadAddress === 0x8000 && this.romhBank.size === 16384) {
-                    const offset = 0x2000 + (addr - 0xA000);
-                    if (offset < this.romhBank.size) {
-                        return this.romhBank.data[offset];
-                    }
-                } else {
-                    // Normal ROMH bank loaded at $A000
-                    const offset = addr - 0xA000;
-                    if (offset < this.romhBank.size) {
-                        return this.romhBank.data[offset];
-                    }
-                }
-            } else if (this.exrom === 1 && addr >= 0xE000 && addr <= 0xFFFF) {
-                // Ultimax mode: 8KB ROMH sits at $E000-$FFFF (including EasyFlash
-                // banks tagged $A000); 4KB Ultimax ROMs loaded at $F000 sit at $F000-$FFFF.
+                return this.romhBank.data[half + (addr - 0xA000) % this.romhBank.size];
+            }
+            if (this.exrom === 1 && addr >= 0xE000 && addr <= 0xFFFF) {
+                // 8KB ROMH sits at $E000-$FFFF (including EasyFlash banks
+                // tagged $A000); 4KB ROMs loaded at $F000 sit at $F000-$FFFF.
                 const base = this.romhBank.loadAddress === 0xF000 ? 0xF000 : 0xE000;
-                const offset = addr - base;
-                if (offset >= 0 && offset < this.romhBank.size) {
-                    return this.romhBank.data[offset];
-                }
+                if (addr >= base) return this.romhBank.data[half + (addr - base) % this.romhBank.size];
             }
         }
 
@@ -511,16 +592,15 @@ export class Cartridge {
                 break;
 
             case CARTRIDGE_TYPE.FUN_PLAY:
-                // Fun Play: Write to $DE00 with special bit mapping
-                // Bits: xx210xx3 -> bank 0-15
+                // Fun Play: write to $DE00. The bank is in bits 5-3 and 0, and
+                // the CRT file numbers its banks by those register values.
                 if (addr === 0xDE00) {
                     if (value === 0x86) {
                         // Disable cartridge
                         this.enabled = false;
                     } else {
-                        const bank = ((value >> 3) & 0x07) | ((value & 0x01) << 3);
                         this.enabled = true;
-                        this.currentBank = bank;
+                        this.currentBank = value & 0x39;
                         this.updateBankMapping();
                     }
                 }
@@ -625,9 +705,11 @@ export class Cartridge {
                 break;
 
             case CARTRIDGE_TYPE.COMAL_80:
-                // Comal-80: $DE00 with values $80-$83 select banks 0-3
-                if (addr === 0xDE00) {
+                // Comal-80: anywhere in $DE00-$DEFF. Bits 0-1 = bank, bit 6 =
+                // ROM off
+                if (addr <= 0xDEFF) {
                     this.currentBank = value & 0x03;
+                    this.setLines((value >> 6) & 1, (value >> 6) & 1);
                     this.updateBankMapping();
                 }
                 break;
@@ -641,14 +723,32 @@ export class Cartridge {
                 }
                 break;
 
-            case CARTRIDGE_TYPE.EPYX_FASTLOAD:
-                // Epyx Fastload: Trigger on read from $DE00 area
-                // ROM disable handled via capacitor timing (not fully emulated)
+            case CARTRIDGE_TYPE.KCS_POWER:
+                // KCS Power: $DE00 = 16K mode, $DE02 = Ultimax; RAM at $DF00
+                if (addr <= 0xDEFF) this.setLines((addr >> 1) & 1, 0);
+                else this.ram[addr & 0x7F] = value;
                 break;
 
-            case CARTRIDGE_TYPE.ZAXXON:
-                // Zaxxon: Read from $8000-$8FFF = bank 0, $9000-$9FFF = bank 1
-                // This is typically handled in read(), not write()
+            case CARTRIDGE_TYPE.FINAL_CARTRIDGE_I:
+            case CARTRIDGE_TYPE.STRUCTURED_BASIC:
+                this.accessSwitch(addr);
+                break;
+
+            case CARTRIDGE_TYPE.SUPER_SNAPSHOT_5:
+                // Super Snapshot 5: anywhere in $DE00-$DEFF. Bit 0 = /GAME,
+                // 1 = /EXROM low and RAM off, 2, 4 and 5 = bank, 3 = cartridge
+                // off until reset.
+                if (addr <= 0xDEFF) {
+                    this.currentBank = ((value >> 2) & 1) | ((value >> 3) & 6);
+                    this.ramBank = this.currentBank & 3;
+                    this.ramBase = (value & 0x02) ? 0 : 0x8000;
+                    this.setLines(((value >> 1) & 1) ^ 1, value & 1);
+                    if (value & 0x08) {
+                        this.enabled = false;
+                        this.registerLocked = true;
+                    }
+                    this.updateBankMapping();
+                }
                 break;
 
             case CARTRIDGE_TYPE.ROSS:
@@ -693,19 +793,68 @@ export class Cartridge {
     }
 
     //
+    // Cartridges switched by any access to an I/O address, read or write.
+    // @private
+    //
+    accessSwitch(addr) {
+        if (this.hardwareType === CARTRIDGE_TYPE.FINAL_CARTRIDGE_I) {
+            // $DE00-$DEFF = ROM off, $DF00-$DFFF = ROM on
+            this.enabled = addr >= 0xDF00;
+        } else if (addr <= 0xDEFF) {
+            // Structured Basic: $DE00/$DE01 = bank 0, $DE02 = bank 1, $DE03 = off
+            const select = addr & 0x03;
+            this.enabled = select !== 3;
+            if (this.enabled) this.currentBank = select >> 1;
+            this.updateBankMapping();
+        }
+    }
+
+    //
     // Write to the cartridge's RAM where it appears in place of its ROM.
     // @param {number} addr - Address written to, within the 8KB at ramBase
     //
     writeRAM(addr, value) {
-        this.ram[addr & 0x1FFF] = value;
+        this.ram[(this.ramBank << 13) | (addr & 0x1FFF)] = value;
     }
 
     //
     // Handle reads from I/O space (some cartridges use read for bank switching)
     // @param {number} addr - Address being read
+    // @param {boolean} [sideEffects] - False to look without switching anything
+    // @param {number} [cycle] - The CPU cycle of the read
     // @returns {number|null} Value to return, or null for normal read
     //
-    readIO(addr, sideEffects = true) {
+    readIO(addr, sideEffects = true, cycle = 0) {
+        if (this.banks.length === 0) return null;
+
+        // These still answer, or switch back on, while their ROM is off.
+        switch (this.hardwareType) {
+            case CARTRIDGE_TYPE.FINAL_CARTRIDGE_I:
+                if (sideEffects) this.accessSwitch(addr);
+                return this.romlBank.data[0x1E00 + (addr & 0x1FF)];
+
+            case CARTRIDGE_TYPE.WARPSPEED:
+                return this.romlBank.data[0x1E00 + (addr & 0x1FF)];
+
+            case CARTRIDGE_TYPE.STRUCTURED_BASIC:
+                if (sideEffects) this.accessSwitch(addr);
+                return null;
+
+            case CARTRIDGE_TYPE.REX_UTILITY:
+                // $DF00-$DFBF = ROM off, $DFC0-$DFFF = ROM on
+                if (sideEffects && addr >= 0xDF00) this.enabled = addr >= 0xDFC0;
+                return null;
+
+            case CARTRIDGE_TYPE.EPYX_FASTLOAD:
+                // Reading $DE00-$DEFF discharges the capacitor, which brings
+                // the ROM back; its last page is always at $DF00-$DFFF.
+                if (addr >= 0xDF00) return this.romlBank.data[0x1F00 | (addr & 0xFF)];
+                if (sideEffects) {
+                    this.enabled = true;
+                    this.epyxOffCycle = cycle + EPYX_CAPACITOR_CYCLES;
+                }
+                return null;
+        }
         if (!this.enabled) return null;
 
         switch (this.hardwareType) {
@@ -718,10 +867,20 @@ export class Cartridge {
                 }
                 return 0;  // Return dummy value
 
-            case CARTRIDGE_TYPE.ZAXXON:
-                // Zaxxon bank switching via address access
-                // This should be handled in the main read path
-                break;
+            case CARTRIDGE_TYPE.WESTERMANN:
+                // Any read of $DF00-$DFFF switches from 16K to 8K mode
+                if (sideEffects && addr >= 0xDF00) this.setLines(0, 1);
+                return null;
+
+            case CARTRIDGE_TYPE.KCS_POWER:
+                // $DE00 = 8K mode, $DE02 = ROM off; RAM at $DF00
+                if (addr >= 0xDF00) return this.ram[addr & 0x7F];
+                if (sideEffects) this.setLines((addr >> 1) & 1, 1);
+                return this.romlBank.data[0x1E00 | (addr & 0xFF)];
+
+            case CARTRIDGE_TYPE.SUPER_SNAPSHOT_5:
+                // $DE00-$DEFF shows ROM $9E00-$9EFF of the selected bank
+                return addr <= 0xDEFF && this.romlBank ? this.romlBank.data[0x1E00 | (addr & 0xFF)] : null;
 
             case CARTRIDGE_TYPE.ACTION_REPLAY:
             case CARTRIDGE_TYPE.ATOMIC_POWER:
@@ -736,8 +895,7 @@ export class Cartridge {
                 break;
 
             case CARTRIDGE_TYPE.FINAL_CARTRIDGE_III:
-            case CARTRIDGE_TYPE.WARPSPEED:
-                // These mirror ROM at $DE00-$DFFF
+                // Mirrors ROM at $DE00-$DFFF
                 if (addr >= 0xDE00 && addr <= 0xDFFF) {
                     const offset = 0x1E00 + (addr & 0x1FF);
                     if (this.romlBank && offset < this.romlBank.size) {
@@ -856,6 +1014,7 @@ export class Cartridge {
         this.romhBank = null;
         this.registerLocked = false;
         this.ram = null;
+        this.ramBank = 0;
         this.ramBase = 0;
         this.nmiLow = false;
         this.exrom = 1;

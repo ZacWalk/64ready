@@ -9,5 +9,5 @@
 90 REM BASIC changes it while the VIC-II is drawing the picture.
 100 REM NOTE: PEEK(53280) reads the border register, returning 240+colour
 110 REM because its top 4 bits are unused (read as 1). Use AND 15.
-120 REM TRY: POKE 53281, I in line 50 flashes the background, or type
-130 REM POKE 1024,1 on the screen to put an A in the top-left corner.
+120 REM TRY: POKE 53281, I in line 50 flashes the background. Or press
+130 REM Esc and type POKE 1024,1 to put an A in the top-left corner.

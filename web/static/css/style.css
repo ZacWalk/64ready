@@ -811,7 +811,8 @@ body {
     background: #4a2018;
 }
 
-.emulator.drive-busy .drive-led {
+.emulator.drive-busy :not(#tapeTitle) > .drive-led,
+.emulator.tape-busy #tapeTitle .drive-led {
     background: #ff4026;
     box-shadow: 0 0 6px #ff4026;
 }
@@ -1821,6 +1822,20 @@ kbd {
     color: var(--ui-text-dim);
     font-family: system-ui, sans-serif;
     font-size: 0.8rem;
+}
+
+.tape-transport {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px 0;
+    color: var(--ui-text);
+    font-size: 0.8rem;
+}
+
+.tape-transport input {
+    flex: 1;
+    min-width: 0;
 }
 
 .media-note:empty {

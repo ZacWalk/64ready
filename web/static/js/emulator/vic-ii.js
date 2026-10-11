@@ -160,6 +160,20 @@ export const FRAME_BUFFER_HEIGHT = 272;  // Canvas height including border
 export const FIRST_VISIBLE_RASTER = 51 - 36;  // = 15
 export const VISIBLE_RASTER_LINES = 272; // Number of visible raster lines
 
+//
+// Read a byte as the VIC-II sees memory: character ROM at $1000-$1FFF of
+// banks 0 and 2, RAM everywhere else. A cartridge in Ultimax mode takes the
+// character ROM away and shows the top 4KB of each bank as its own $F000-$FFFF.
+// @param {Object} memory - Physical RAM and I/O views, or the machine itself
+// @param {number} addr - Address with the VIC-II bank included
+//
+export function vicFetch(memory, addr) {
+    if (memory.ultimax) {
+        return (addr & 0x3000) === 0x3000 ? memory.peek(0xF000 | (addr & 0x0FFF)) : memory.ram[addr];
+    }
+    return (addr & 0x7000) === 0x1000 ? rom_chars[addr & 0x0FFF] : memory.ram[addr];
+}
+
 export class VICIIRenderer {
     //
     // Create a VIC-II renderer
@@ -315,7 +329,7 @@ export class VICIIRenderer {
         // Character ROM is visible to VIC-II at $1000-$1FFF within banks 0 and 2
         // (i.e., at absolute addresses $1000-$1FFF and $9000-$9FFF)
         // In banks 1 and 3, character ROM is NOT visible (VIC sees RAM instead)
-        const useCharROM = (vicBankNum === 0 || vicBankNum === 2) &&
+        const useCharROM = !memory.ultimax && (vicBankNum === 0 || vicBankNum === 2) &&
             (charOffset === 0x1000 || charOffset === 0x1800);
 
         out.vicBank = vicBank;
@@ -400,17 +414,13 @@ export class VICIIRenderer {
     // from video matrix offset vc (a 10-bit counter, so it wraps at 1024).
     //
     fetchMatrixLine(memory, vc) {
-        const { ram, io } = memory;
-        const memAddrs = this.fillMemoryAddresses(memory);
-        const screenAddr = memAddrs.screenAddr;
-        const vicHasCharRom = ((memAddrs.vicBank >> 14) & 1) === 0;
-        const screenInCharRom = vicHasCharRom && ((screenAddr & 0x3000) === 0x1000);
+        const { io } = memory;
+        const { screenAddr } = this.fillMemoryAddresses(memory);
         const matrixLine = this.matrixLine;
         const colorLine = this.colorLine;
         for (let c = 0; c < 40; c++) {
             const offset = (vc + c) & 0x3FF;
-            const addr = screenAddr + offset;
-            matrixLine[c] = screenInCharRom ? rom_chars[addr & 0x0FFF] : ram[addr];
+            matrixLine[c] = vicFetch(memory, screenAddr + offset);
             colorLine[c] = io[0x800 + offset] & 0x0F;
         }
     }
@@ -539,7 +549,7 @@ export class VICIIRenderer {
     // @private
     //
     renderIdleScanline(frameBuffer, memory, canvasY, memAddrs, scrollX, mode) {
-        const idle = memory.ram[memAddrs.vicBank + (mode === MODE_EXTENDED_BACKGROUND ? 0x39FF : 0x3FFF)];
+        const idle = vicFetch(memory, memAddrs.vicBank + (mode === MODE_EXTENDED_BACKGROUND ? 0x39FF : 0x3FFF));
         const hiresBitmap = mode === MODE_STANDARD_BITMAP;
         if (idle === 0 && !hiresBitmap) return;
 
@@ -666,12 +676,9 @@ export class VICIIRenderer {
     // @private
     //
     renderScanlineStandardCharacter(frameBuffer, memory, canvasY, vc, rc, memAddrs, scrollX) {
-        const { ram } = memory;
-        const { charAddr, useCharROM } = memAddrs;
         const w = this.width;
         const rowOffset = canvasY * w;
-        const chars = useCharROM ? rom_chars : null;
-        const charBase = useCharROM ? (charAddr & 0x0800) + rc : charAddr + rc;
+        const charBase = memAddrs.charAddr + rc;
         const matrixLine = this.matrixLine;
         const colorLine = this.colorLine;
         const fg = this.graphicsForeground;
@@ -679,8 +686,7 @@ export class VICIIRenderer {
         const inBounds = baseX >= 0 && baseX + 320 <= w;
 
         for (let c = 0; c < 40; c++) {
-            const glyphOffset = (matrixLine[c] << 3) + charBase;
-            const line = useCharROM ? chars[glyphOffset] : ram[glyphOffset];
+            const line = vicFetch(memory, (matrixLine[c] << 3) + charBase);
             if (line === 0) continue;
 
             const color = PALETTE[colorLine[c]];
@@ -713,15 +719,14 @@ export class VICIIRenderer {
     // @private
     //
     renderScanlineMulticolorCharacter(frameBuffer, memory, canvasY, vc, rc, memAddrs, scrollX) {
-        const { ram, io } = memory;
-        const { charAddr, useCharROM } = memAddrs;
+        const { io } = memory;
+        const { charAddr } = memAddrs;
         const w = this.width;
         const rowOffset = canvasY * w;
 
         const bgColor0 = PALETTE[io[0x021] & 0x0F];
         const bgColor1 = PALETTE[io[0x022] & 0x0F];
         const bgColor2 = PALETTE[io[0x023] & 0x0F];
-        const chars = useCharROM ? rom_chars : null;
 
         for (let c = 0; c < 40; c++) {
             const charCode = this.matrixLine[c];
@@ -730,9 +735,7 @@ export class VICIIRenderer {
             const fgColor = colorRAM & 0x07;
             const glyphAddr = charCode * 8;
 
-            const line = useCharROM
-                ? chars[(charAddr & 0x0800) + glyphAddr + rc]
-                : ram[charAddr + glyphAddr + rc];
+            const line = vicFetch(memory, charAddr + glyphAddr + rc);
 
             if (isMulticolor) {
                 for (let cx = 0; cx < 4; cx++) {
@@ -773,9 +776,7 @@ export class VICIIRenderer {
     // @private
     //
     renderScanlineStandardBitmap(frameBuffer, memory, canvasY, vc, rc, memAddrs, scrollX) {
-        const ram = memory.ram;
-        const { vicBank, bitmapAddr } = memAddrs;
-        const vicHasCharRom = ((vicBank >> 14) & 1) === 0;
+        const { bitmapAddr } = memAddrs;
         const w = this.width;
         const rowOffset = canvasY * w;
 
@@ -785,9 +786,7 @@ export class VICIIRenderer {
             const bgColor = PALETTE[colorByte & 0x0F];
 
             const addr = bitmapAddr + ((vc + charCol) & 0x3FF) * 8 + rc;
-            const line = (vicHasCharRom && (addr & 0x3000) === 0x1000)
-                ? rom_chars[addr & 0x0FFF]
-                : ram[addr];
+            const line = vicFetch(memory, addr);
 
             for (let cx = 0; cx < 8; cx++) {
                 const bit = (line >> (7 - cx)) & 1;
@@ -806,9 +805,8 @@ export class VICIIRenderer {
     // @private
     //
     renderScanlineMulticolorBitmap(frameBuffer, memory, canvasY, vc, rc, memAddrs, scrollX) {
-        const { ram, io } = memory;
-        const { vicBank, bitmapAddr } = memAddrs;
-        const vicHasCharRom = ((vicBank >> 14) & 1) === 0;
+        const { io } = memory;
+        const { bitmapAddr } = memAddrs;
         const w = this.width;
         const rowOffset = canvasY * w;
         const bgColor0 = PALETTE[io[0x021] & 0x0F];
@@ -822,9 +820,7 @@ export class VICIIRenderer {
             const color3 = PALETTE[colorRAMByte];
 
             const addr = bitmapAddr + ((vc + charCol) & 0x3FF) * 8 + rc;
-            const line = (vicHasCharRom && (addr & 0x3000) === 0x1000)
-                ? rom_chars[addr & 0x0FFF]
-                : ram[addr];
+            const line = vicFetch(memory, addr);
 
             for (let cx = 0; cx < 4; cx++) {
                 const bitPair = (line >> (6 - cx * 2)) & 0x03;
@@ -851,11 +847,10 @@ export class VICIIRenderer {
     // @private
     //
     renderScanlineExtendedBackground(frameBuffer, memory, canvasY, vc, rc, memAddrs, scrollX) {
-        const { ram, io } = memory;
-        const { charAddr, useCharROM } = memAddrs;
+        const { io } = memory;
+        const { charAddr } = memAddrs;
         const w = this.width;
         const rowOffset = canvasY * w;
-        const chars = useCharROM ? rom_chars : null;
 
         const bgColors = this._ecmBgColors;
         bgColors[0] = PALETTE[io[0x021] & 0x0F];
@@ -871,9 +866,7 @@ export class VICIIRenderer {
             const fgColor = PALETTE[this.colorLine[c]];
             const glyphAddr = actualCharCode * 8;
 
-            const line = useCharROM
-                ? chars[(charAddr & 0x0800) + glyphAddr + rc]
-                : ram[charAddr + glyphAddr + rc];
+            const line = vicFetch(memory, charAddr + glyphAddr + rc);
 
             for (let cx = 0; cx < 8; cx++) {
                 const px = this.borderX + c * 8 + cx + scrollX;
@@ -896,7 +889,7 @@ export class VICIIRenderer {
     //
     renderSpriteScanline(frameBuffer, memory, canvasY, rasterLine, memAddrs,
         visible = true, recordCollisions = true) {
-        const { ram, io } = memory;
+        const { io } = memory;
         const spriteEnable = io[0x015];
         if (spriteEnable === 0) return;
 
@@ -926,9 +919,7 @@ export class VICIIRenderer {
         const spriteMulticolor1 = PALETTE[io[0x026] & 0x0F];
 
         const { vicBank, screenAddr } = memAddrs;
-        const vicHasCharRom = ((vicBank >> 14) & 1) === 0;
         const spritePtrBase = screenAddr + 0x03F8;
-        const ptrInCharRom = vicHasCharRom && ((spritePtrBase & 0x3000) === 0x1000);
         const w = this.width;
         const rowOffset = canvasY * w;
         // Sprites still collide under the side border, but it hides them.
@@ -949,10 +940,7 @@ export class VICIIRenderer {
             const yExpand = spriteYExpand & spriteBit;
             const spriteRow = yExpand ? ((canvasY - spriteY) >> 1) : (canvasY - spriteY);
 
-            const ptrAddr = spritePtrBase + sprite;
-            const spritePtr = ptrInCharRom ? rom_chars[ptrAddr & 0x0FFF] : ram[ptrAddr];
-            const spriteDataAddr = vicBank + spritePtr * 64;
-            const dataInCharRom = vicHasCharRom && ((spriteDataAddr & 0x3000) === 0x1000);
+            const spriteDataAddr = vicBank + vicFetch(memory, spritePtrBase + sprite) * 64;
             const spriteColor = PALETTE[io[0x027 + sprite] & 0x0F];
 
             const isMulticolor = spriteMulticolor & spriteBit;
@@ -964,7 +952,7 @@ export class VICIIRenderer {
             // Render this row of the sprite (3 bytes = 24 pixels)
             for (let byteCol = 0; byteCol < 3; byteCol++) {
                 const byteAddr = spriteDataAddr + spriteRow * 3 + byteCol;
-                const spriteDataByte = dataInCharRom ? rom_chars[byteAddr & 0x0FFF] : ram[byteAddr];
+                const spriteDataByte = vicFetch(memory, byteAddr);
                 if (spriteDataByte === 0) continue;
 
                 if (isMulticolor) {

@@ -80,17 +80,44 @@ const KEYBUF_ADDR = 0x0277;
 // - VIC-II video (simplified)
 // - CIA1/CIA2 I/O (simplified)
 //
+//
+// The cycles before a timer counts, after its control register is written: a
+// 6526 takes 2 to start it, and 3 to load it first. Tape loaders decrypt games
+// with the timers' values, so these must be exact.
+//
+function startDelay(control, wasRunning, delay) {
+    if (!(control & 0x01)) return 0;
+    if (control & 0x10) return 3;
+    return wasRunning ? delay : 2;
+}
+
+//
+// A timer's value as a program reads it. One counting clock cycles reloads as
+// it reaches zero, so it shows its latch twice and zero never.
+//
+function timerAValue(cia) {
+    const reloading = cia.timerACounter === 0 && cia.timerARunning && !(cia.cra & 0x20);
+    return reloading ? cia.timerALatch : cia.timerACounter;
+}
+
+function timerBValue(cia) {
+    const reloading = cia.timerBCounter === 0 && cia.timerBRunning && !(cia.crb & 0x60);
+    return reloading ? cia.timerBLatch : cia.timerBCounter;
+}
+
 // Shared monomorphic shape for CIA1 and CIA2 so V8 keeps timer ticking fast.
 function createCIAState(timerALatch, isCIA2) {
     return {
         timerALatch,
         timerACounter: timerALatch,
         timerARunning: false,
+        timerADelay: 0,
         timerAIrqEnabled: false,
         timerANmiEnabled: false,
         timerBLatch: 0xFFFF,
         timerBCounter: 0xFFFF,
         timerBRunning: false,
+        timerBDelay: 0,
         timerBIrqEnabled: false,
         timerBNmiEnabled: false,
         cra: 0,
@@ -236,6 +263,7 @@ export class C64Machine {
         // Read: 0=RAM, 1=BASIC, 2=KERNAL, 3=CHAR, 4=I/O, 5=CART_LO,
         // 6=CART_HI, 7=open bus. Write: 0=RAM, 1=I/O, 2=unmapped,
         // 3=cartridge RAM.
+        this.ultimax = false;  // Cartridge has the C64 in Ultimax mode
         this.readMap = new Uint8Array(256);
         this.writeMap = new Uint8Array(256);
 
@@ -250,6 +278,8 @@ export class C64Machine {
 
         // Virtual disk drive on the serial bus (see attachDrive)
         this.drive = null;
+        // Cassette deck on the tape port (see attachDatasette)
+        this.datasette = null;
 
         this.reset();
     }
@@ -308,6 +338,36 @@ export class C64Machine {
         this.cpu.trap = null;
     }
 
+    //
+    // Connect a cassette deck (datasette.js) to the tape port. A reset of the
+    // machine stops it where it is: the KERNAL would otherwise start the
+    // motor as soon as it saw PLAY down.
+    //
+    attachDatasette(datasette) {
+        this.datasette = datasette;
+    }
+
+    //
+    // A pulse from the tape: a falling edge on CIA 1's FLAG pin.
+    // @returns {boolean} Whether a program had read the pulse before
+    //
+    triggerTapeEdge() {
+        const heard = (this.cia1.icrData & 0x10) === 0;
+        this.cia1.icrData |= 0x10;
+        if (this.cia1.icrMask & 0x10) {
+            this.cia1.icrData |= 0x80;
+            this.updateIRQLine();
+        }
+        return heard;
+    }
+
+    // What the 6510 port reads, latch for outputs and pin level for inputs:
+    // all high but bit 3 and bit 5, and bit 4 low while PLAY is down.
+    readPort() {
+        const pins = this.datasette?.playing ? 0x07 : 0x17;
+        return (this.ram[1] & this.ram[0]) | (pins & ~this.ram[0]);
+    }
+
     // True when the CPU fetches addr from the KERNAL ROM, not RAM or a cartridge
     isKernalMapped(addr) {
         return this.readMap[(addr >> 8) & 0xFF] === 2;
@@ -318,6 +378,13 @@ export class C64Machine {
     //
     reset() {
         this.ram.fill(0);
+        if (this.cartridge || this.datasette?.tape) {
+            // Plugging in a cartridge is a power-on, when real RAM holds stripes
+            // of $00 and $FF that the KERNAL's memory test keeps. Moondust
+            // hangs on RAM that is all zero, and the tape loader of Rick
+            // Dangerous wipes itself.
+            for (let addr = 0x40; addr < 0x10000; addr += 0x80) this.ram.fill(0xFF, addr, addr + 0x40);
+        }
         this.io.fill(0);
         this.sid.reset();
         this.keyboardMatrix.fill(0xFF);
@@ -328,11 +395,13 @@ export class C64Machine {
         this.cia1.timerALatch = 0x4025;
         this.cia1.timerACounter = 0x4025;
         this.cia1.timerARunning = false;
+        this.cia1.timerADelay = 0;
         this.cia1.timerAIrqEnabled = false;
         this.cia1.timerANmiEnabled = false;
         this.cia1.timerBLatch = 0xFFFF;
         this.cia1.timerBCounter = 0xFFFF;
         this.cia1.timerBRunning = false;
+        this.cia1.timerBDelay = 0;
         this.cia1.timerBIrqEnabled = false;
         this.cia1.timerBNmiEnabled = false;
         this.cia1.cra = 0;
@@ -346,11 +415,13 @@ export class C64Machine {
         this.cia2.timerALatch = 0xFFFF;
         this.cia2.timerACounter = 0xFFFF;
         this.cia2.timerARunning = false;
+        this.cia2.timerADelay = 0;
         this.cia2.timerAIrqEnabled = false;
         this.cia2.timerANmiEnabled = false;
         this.cia2.timerBLatch = 0xFFFF;
         this.cia2.timerBCounter = 0xFFFF;
         this.cia2.timerBRunning = false;
+        this.cia2.timerBDelay = 0;
         this.cia2.timerBIrqEnabled = false;
         this.cia2.timerBNmiEnabled = false;
         this.cia2.cra = 0;
@@ -377,7 +448,11 @@ export class C64Machine {
 
         // Initialize important C64 memory locations
         // Set up some basic system vectors and initial values
-        this.ram[0x0000] = 0x2F;  // Data direction register for port A
+        // The 6510 resets its I/O port to all inputs, which float high and map
+        // the ROMs, and the KERNAL then makes the banking lines outputs. Only a
+        // cartridge runs before that, and some (Galaxian) clear $0001 on the
+        // way; without one, start from the state the KERNAL leaves.
+        this.ram[0x0000] = this.cartridge ? 0x00 : 0x2F;  // Data direction register
         this.ram[0x0001] = 0x07;  // Memory configuration register (RAM/ROM banking)
 
         // Keyboard buffer
@@ -429,6 +504,10 @@ export class C64Machine {
         this.cpu.reset();
 
         if (this.drive) this.drive.reset();
+        if (this.datasette) {
+            this.datasette.stop();
+            this.datasette.setMotor(false);
+        }
     }
 
     //
@@ -489,6 +568,7 @@ export class C64Machine {
         const charen = (bank & 4) !== 0;
         const mode16K = !this.cartGame && !this.cartExrom;
         const ultimax = !this.cartGame && this.cartExrom;
+        this.ultimax = ultimax;  // The VIC-II's memory changes too
 
         this.isBasicOn = !mode16K && !ultimax && loram && hiram;
         this.isKernalOn = !ultimax && hiram;
@@ -543,11 +623,7 @@ export class C64Machine {
         // Optimized path: RAM (0)
         if (type === 0) {
             // Handle Port 1 (0x0001) special case
-            if (addr === 1) {
-                const ddr = this.ram[0];
-                // Return Latch for Outputs (DDR=1), Pin level (0x17) for Inputs (DDR=0)
-                return (this.ram[1] & ddr) | (0x17 & ~ddr);
-            }
+            if (addr === 1) return this.readPort();
             return this.ram[addr];
         }
 
@@ -560,8 +636,13 @@ export class C64Machine {
         if (type === 5) { // CART_LO ($8000-$9FFF)
             // Check CRT cartridge first
             if (this.cartridge && this.cartridge.enabled) {
-                const cartByte = this.cartridge.read(addr);
+                const cartByte = this.cartridge.read(addr, true, this.cpu.cycles);
                 if (cartByte !== null) return cartByte;
+                if (!this.cartridge.enabled) {
+                    // The ROM went away by itself (Epyx FastLoad)
+                    this.updateCartridgeMapping();
+                    return this.read(addr);
+                }
             }
             // Legacy cartridge support
             return this.cartRomL ? (this.cartRomL[addr & 0x1FFF] ?? 0xFF) : 0xFF;
@@ -616,7 +697,7 @@ export class C64Machine {
         }
 
         if (type === 7) return 0xFF;
-        if (addr === 1) return (this.ram[1] & this.ram[0]) | (0x17 & ~this.ram[0]);
+        if (addr === 1) return this.readPort();
         return this.ram[addr];
     }
 
@@ -644,7 +725,7 @@ export class C64Machine {
         if (addr < 0xDD00) return this.readCIA1(addr, sideEffects);
         if (addr < 0xDE00) return this.readCIA2(addr, sideEffects);
         if (this.cartridge) {
-            const value = this.cartridge.readIO(addr, sideEffects);
+            const value = this.cartridge.readIO(addr, sideEffects, this.cpu.cycles);
             if (sideEffects) this.updateCartridgeMapping();
             if (value !== null) return value;
         }
@@ -689,6 +770,7 @@ export class C64Machine {
             // Both the data latch and DDR can change effective banking pins.
             this.ram[addr] = val;
             this.updateMemoryMap();
+            if (this.datasette) this.datasette.setMotor((this.ram[0] & 0x20 & ~this.ram[1]) !== 0);
             return;
         }
 
@@ -864,22 +946,23 @@ export class C64Machine {
             }
 
             case 0x04: // Timer A Low byte
-                return this.cia1.timerACounter & 0xFF;
+                return timerAValue(this.cia1) & 0xFF;
 
             case 0x05: // Timer A High byte
-                return (this.cia1.timerACounter >> 8) & 0xFF;
+                return (timerAValue(this.cia1) >> 8) & 0xFF;
 
             case 0x06: // Timer B Low byte
-                return this.cia1.timerBCounter & 0xFF;
+                return timerBValue(this.cia1) & 0xFF;
 
             case 0x07: // Timer B High byte
-                return (this.cia1.timerBCounter >> 8) & 0xFF;
+                return (timerBValue(this.cia1) >> 8) & 0xFF;
 
             case 0x0D: { // Interrupt Control Register (ICR)
                 // Reading ICR returns the interrupt flags and clears them
                 // Bit 7: Set if any enabled interrupt occurred
                 // Bit 0: Timer A underflow
                 // Bit 1: Timer B underflow
+                // Bit 4: a pulse from the tape
                 const icrValue = this.cia1.icrData;
                 if (sideEffects) {
                     this.cia1.icrData = 0;
@@ -941,6 +1024,7 @@ export class C64Machine {
                 // Bit 0: Timer A interrupt enable
                 // Bit 1: Timer B interrupt enable
                 // Bit 2: Time-of-day alarm interrupt enable
+                // Bit 4: FLAG interrupt enable (a pulse from the tape)
                 if (val & 0x80) {
                     // Set bits
                     this.cia1.icrMask |= (val & 0x1F);
@@ -950,7 +1034,7 @@ export class C64Machine {
                 }
                 this.cia1.timerAIrqEnabled = (this.cia1.icrMask & 0x01) !== 0;
                 this.cia1.timerBIrqEnabled = (this.cia1.icrMask & 0x02) !== 0;
-                if (this.cia1.icrData & this.cia1.icrMask & 0x07) {
+                if (this.cia1.icrData & this.cia1.icrMask & 0x17) {
                     this.cia1.icrData |= 0x80;
                 }
                 this.updateIRQLine();
@@ -961,6 +1045,7 @@ export class C64Machine {
                 // Bit 3: One-shot (1) or continuous (0) mode
                 // Bit 4: Force load
                 this.cia1.cra = val & ~0x10; // Store all bits except force-load (strobe)
+                this.cia1.timerADelay = startDelay(val, this.cia1.timerARunning, this.cia1.timerADelay);
                 this.cia1.timerARunning = (val & 0x01) !== 0;
                 if (val & 0x10) {
                     // Force load latch into counter
@@ -974,6 +1059,7 @@ export class C64Machine {
                 // Bit 4: Force load
                 // Bits 5-6: Timer B input mode (00=system clock, 01=CNT, 10=Timer A underflow, 11=Timer A underflow while CNT high)
                 this.cia1.crb = val & ~0x10; // Store all bits except force-load (strobe)
+                this.cia1.timerBDelay = (val & 0x60) ? 0 : startDelay(val, this.cia1.timerBRunning, this.cia1.timerBDelay);
                 this.cia1.timerBRunning = (val & 0x01) !== 0;
                 if (val & 0x10) {
                     // Force load latch into counter
@@ -1005,16 +1091,16 @@ export class C64Machine {
                 return (this.io[0xD00] | ~this.io[0xD02]) & 0xFF;
 
             case 0x04: // Timer A Low byte
-                return this.cia2.timerACounter & 0xFF;
+                return timerAValue(this.cia2) & 0xFF;
 
             case 0x05: // Timer A High byte
-                return (this.cia2.timerACounter >> 8) & 0xFF;
+                return (timerAValue(this.cia2) >> 8) & 0xFF;
 
             case 0x06: // Timer B Low byte
-                return this.cia2.timerBCounter & 0xFF;
+                return timerBValue(this.cia2) & 0xFF;
 
             case 0x07: // Timer B High byte
-                return (this.cia2.timerBCounter >> 8) & 0xFF;
+                return (timerBValue(this.cia2) >> 8) & 0xFF;
 
             case 0x0D: { // Interrupt Control Register (ICR)
                 // Reading ICR returns the interrupt flags and clears them
@@ -1106,6 +1192,7 @@ export class C64Machine {
                 // Bit 3: One-shot (1) or continuous (0) mode
                 // Bit 4: Force load
                 this.cia2.cra = val & ~0x10; // Store all bits except force-load (strobe)
+                this.cia2.timerADelay = startDelay(val, this.cia2.timerARunning, this.cia2.timerADelay);
                 this.cia2.timerARunning = (val & 0x01) !== 0;
                 if (val & 0x10) {
                     // Force load latch into counter
@@ -1119,6 +1206,7 @@ export class C64Machine {
                 // Bit 4: Force load
                 // Bits 5-6: Timer B input mode (00=system clock, 01=CNT, 10=Timer A underflow, 11=Timer A underflow while CNT high)
                 this.cia2.crb = val & ~0x10; // Store all bits except force-load (strobe)
+                this.cia2.timerBDelay = (val & 0x60) ? 0 : startDelay(val, this.cia2.timerBRunning, this.cia2.timerBDelay);
                 this.cia2.timerBRunning = (val & 0x01) !== 0;
                 if (val & 0x10) {
                     // Force load latch into counter
@@ -1275,6 +1363,11 @@ export class C64Machine {
     // Monomorphic hot-path CIA timer ticks (no dynamic bracket property lookups).
     //
     tickTimerA(cia, cycles, triggerInterrupt = null) {
+        if (cia.timerADelay > 0) {
+            const waited = Math.min(cia.timerADelay, cycles);
+            cia.timerADelay -= waited;
+            cycles -= waited;
+        }
         let counter = cia.timerACounter - cycles;
         if (counter >= 0) {
             cia.timerACounter = counter;
@@ -1306,6 +1399,11 @@ export class C64Machine {
     }
 
     tickTimerB(cia, cycles, triggerInterrupt = null) {
+        if (cia.timerBDelay > 0) {
+            const waited = Math.min(cia.timerBDelay, cycles);
+            cia.timerBDelay -= waited;
+            cycles -= waited;
+        }
         let counter = cia.timerBCounter - cycles;
         if (counter >= 0) {
             cia.timerBCounter = counter;
@@ -1530,6 +1628,9 @@ export class C64Machine {
             if (cia2.timerBRunning && ((cia2.crb & 0x60) === 0x00)) {
                 this.tickTimerB(cia2, cycles);
             }
+
+            const datasette = this.datasette;
+            if (datasette !== null && datasette.running) datasette.clock(cycles);
 
             this.mainsCycles += cycles;
             if (this.mainsCycles >= this._cyclesPerMainsTick) this.tickMains();

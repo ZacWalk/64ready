@@ -11,6 +11,6 @@
 110 LIVES = 3: LIGHT = 9
 120 PRINT "LIVES=3: LIGHT=9 -> LIVES IS NOW"; LIVES
 130 END
-140 REM WATCH: Inside the program lists every variable in memory —
+140 REM WATCH: Inside the program lists every variable in memory:
 150 REM notice LIVES appears as LI.
 160 REM TRY: add B$ = "C64" and PRINT A$; " "; B$ before line 130.

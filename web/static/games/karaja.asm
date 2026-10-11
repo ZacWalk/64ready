@@ -48,8 +48,8 @@
 ; TRY: Face a black belt from the start: set START_BELT to 6.
 ; TRY: Paint a different sky or floor: BAND_COLORS has one colour per row.
 ; TRY: Make a move reach further or land sooner in MOVES.
-; TRY: Give the opponent a favourite move: CPU_ATTACKS is the list it picks
-; from.
+; TRY: Give the opponent a favourite move: it picks from CPU_ATTACKS up
+; close and from CPU_FAR_ATTACKS at kicking range.
 ; TRY: Longer bouts: POINTS_TO_WIN (up to 9) and BOUT_TIME are in the
 ; settings below.
 ; WATCH: Pause, then Step through the code. In the memory viewer, Zero page
@@ -157,7 +157,6 @@ C_POINT     = 80             ; status bar point circles
 C_NOPOINT   = 81
 C_AIR_SHAD  = 115            ; 115-117: dynamic ground shadow under airborne leaps
 SKY_TOP     = 2              ; the first row of sky, and of BAND_COLORS
-SHORE_ROW   = 11             ; the bay's first row
 MESSAGE_ROW = 4              ; the referee speaks across the upper sky
 MUX_BAND    = 13             ; row 15 (line 171): set GREY floor & switch to 2x2 fighters
 S_CRANE     = 5              ; distant sunset crane (sky pass only)
@@ -205,9 +204,9 @@ sfx_flo     = $3F
 sfx_fhi     = $42
 sfx_dlo     = $45
 sfx_dhi     = $48
-mus_tempo   = $50           ; frames per 8th-note beat (7 title, 10 calm bow)
-mus_step    = $51           ; frames left in current 8th-note beat
-mus_beat    = $52           ; next 8th-note beat in bar (0-7)
+mus_tempo   = $50           ; frames per 16th-note step (7 title, 10 calm bow)
+mus_step    = $51           ; frames left in this 16th-note step
+mus_beat    = $52           ; next 16th-note step in the 2/4 bar (0-7)
 mus_chd_pos = $53           ; byte offset in chord list
 mus_root    = $54           ; current bar's root note (1-48)
 v1_wait     = $55           ; frames until next koto melody note
@@ -1148,13 +1147,19 @@ move_row:
 
 ; You: 8-way + Fire controls in the style of International Karate.
 control_player:
+        LDA joy
+        AND #JOY_FIRE
+        BNE cp_live
+        LDA #1              ; let go, even in a pause or a move: ready again
+        STA fire_armed
+cp_live:
         LDA pause
         BNE cp_done
         JSR busy
         BCS cp_done
         LDA joy
         AND #JOY_FIRE
-        BEQ cp_no_fire
+        BEQ cp_move
         LDA fire_armed      ; an attack needs a fresh press of fire; while
         BEQ cp_move         ; still held, keep walking, blocking and ducking
         LDA #0
@@ -1187,9 +1192,6 @@ cp_attack:
 cp_flip:
         TYA
         JMP start_attack
-cp_no_fire:
-        LDA #1
-        STA fire_armed
 cp_move:
         LDA joy
         LDY #A_BLOCK
@@ -1261,7 +1263,7 @@ control_cpu:
         LDY belt
         CMP belt_counter,Y
         BCS cc_no_chance
-        LDA #A_PUNCH        ; quick jab up close, front kick or sweep at range
+        LDA #A_PUNCH        ; quick jab up close, front kick at range
         LDY dist
         CPY #24
         BCC cc_strike
@@ -1553,11 +1555,12 @@ uf_ground_atk:
         ADC #2
         CMP F_TIMER,X
         BCS uf_strike_snap
-        LDA #POSE_CHAMBER
-        LDY F_ACT,X
-        CPY #A_SWEEP
+        LDA F_ACT,X         ; Y still has to point at this move's row
+        CMP #A_SWEEP
         BEQ uf_coil
-        CPY #A_FLY
+        CMP #A_FLY
+        BEQ uf_coil
+        LDA #POSE_CHAMBER
         BNE uf_set_atk_pose
 uf_coil:
         LDA #POSE_CROUCH
@@ -1842,11 +1845,11 @@ trigger_spark:
         CLC
         ADC F_X+1
         ROR
+        LSR
+        LSR
+        LSR
         CLC
-        ADC #32
-        LSR
-        LSR
-        LSR
+        ADC #4              ; the 32 pixels, in columns
         CMP #38
         BCC ts_col_ok
         LDA #38
@@ -1909,7 +1912,7 @@ cas_next:
 
 ; == Four sprites (2x2) per fighter + dynamic airborne shadows + sky crane ==
 ; P1 uses arena sprites 0..3 (TL, TR, BL, BR); P2 uses arena sprites 4..7.
-; The raster interrupt switches all 8 VIC-II sprites to ARENA_* at row 14.
+; The raster interrupt switches all 8 VIC-II sprites to ARENA_* at row 15.
 place_fighters:
         ; Mirror P2's current pose on demand into P2_BUF (shapes 196..199)
         LDA F_POSE+1
@@ -1924,6 +1927,7 @@ pf_p2_ready:
         BNE pf_build
         JSR clear_spark_char
 pf_build:
+        JSR clear_air_shadows ; both, before either new one is drawn
         LDA #0
         STA tmp2            ; $D010 bit-8 mask across arena sprites 0..7
         LDX #1
@@ -2004,22 +2008,13 @@ pf_set_y:
         STA ARENA_Y+2,Y
         STA ARENA_Y+3,Y
         ; Dynamic airborne ground shadow on row 22 whenever fighter leaps!
-        LDY SHADOW_COL,X
-        BMI pf_chk_air
-        LDA #32
-        STA SCREEN+22*40,Y
-        STA SCREEN+22*40+1,Y
-        STA SCREEN+22*40+2,Y
-        LDA #$FF
-        STA SHADOW_COL,X
-pf_chk_air:
         LDA F_Y,X
         BEQ pf_next_f
         ; Column centred under the 48-px fighter: (F_X + 20) / 8
         LDA F_X,X
         CLC
         ADC #20
-        LSR
+        ROR                 ; brings in the carry: the sum can pass 255
         LSR
         LSR
         CMP #36
@@ -2195,7 +2190,7 @@ start_music:
         STA mus_chd_ptr
         LDA #>dojo_chords
         STA mus_chd_ptr+1
-        LDA #7              ; 7 frames/8th (~107 BPM) for Sunset Katana
+        LDA #7              ; 7 frames/16th (~107 BPM) for Sunset Katana
         STA mus_tempo
         LDA #2
         BNE sm_begin
@@ -2354,7 +2349,7 @@ mk_next:
 mk_rd:
         STA v1_note
         INY
-        LDA (mus_mel_ptr),Y ; steps in 8th notes -> x mus_tempo
+        LDA (mus_mel_ptr),Y ; steps in 16th notes -> x mus_tempo
         TAX
         LDA #0
         CLC
@@ -2747,7 +2742,8 @@ p2_dst_off:     BYTE $00, $40, $80, $C0
 ; One row of six bytes for each attack: the pose; how many frames it lasts;
 ; the frame it lands on, counting down; how close the other fighter must
 ; be; how it is defended; points. The code only reads the table, so a
-; move changes here, not in the code.
+; move changes here, not in the code. (A flying kick of more than 22 frames
+; needs a longer FLY_ARC too.)
 ; NOTE: crouching ducks a HIGH attack, and blocking stops all but a LOW one.
 ; TRY: give the punch a reach of 32 in place of 25, or make it land sooner:
 ; raise its third number closer to its length (12).
@@ -2906,7 +2902,7 @@ sfx_table:
 
 ; ---------------------------------------------------------------------------
 ; Sunset Katana: 16-bar pentatonic duel theme (A C D E G, with F/B sunset lift).
-; Notes are semitones from C2 = 1; melody lengths are in 8th-note steps.
+; Notes are semitones from C2 = 1; melody lengths are in 16th-note steps.
 ; DOJO_CHORDS gives one root note per bar for the bass groove and koto drone.
 ; ---------------------------------------------------------------------------
 E2 = 5

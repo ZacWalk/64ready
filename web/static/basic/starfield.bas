@@ -9,5 +9,6 @@
 90 POKE P,S:POKE P+54272,INT(RND(1)*16)
 100 Q=1024+INT(RND(1)*1000):POKE Q,32
 110 GOTO 70
-120 REM TRY: press Esc and type 100 and RETURN to delete line 100.
-130 REM RUN it again: with nothing to rub them out, the sky fills up.
+120 REM TRY: press Esc, then Shift+Home to clear the stars away. Type
+130 REM 100 and RETURN to delete line 100, then RUN it again: with
+140 REM nothing to rub them out, the sky fills up.

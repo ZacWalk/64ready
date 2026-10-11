@@ -171,8 +171,8 @@ flash       = $51           ; frames of white border left
 pdir        = $52           ; the way the player is moving
 stop_armed  = $53           ; RUN/STOP was released since the cave started
 music_on    = $54           ; 1 while the title theme is playing
-mus_step    = $55           ; frames left in current 8th-note beat
-mus_beat    = $56           ; next 8th-note beat in bar (0-7)
+mus_step    = $55           ; frames left in this 16th-note step
+mus_beat    = $56           ; next 16th-note step in the 2/4 bar (0-7)
 mus_chd_pos = $57           ; offset in chord list (2 bytes per bar)
 mus_root    = $58           ; current bar's root note (1-48)
 mus_ctype   = $59           ; current bar's chord type (0=maj, 1=min)
@@ -188,7 +188,7 @@ arp_tick    = $62           ; frames until next arpeggio step
 arp_step    = $63           ; 0, 1 or 2 within the current triad
 mus_mel_ptr = $64           ; $64-$65: active melody list (title or start tune)
 mus_chd_ptr = $66           ; $66-$67: active chord list
-mus_tempo   = $68           ; frames per 8th note (6 title, 10 calm cave start)
+mus_tempo   = $68           ; frames per 16th note (6 title, 10 calm cave start)
 mus_fade    = $69           ; frames remaining in smooth jingle fade-out
 ROW_LO      = $C000         ; address of each screen row
 ROW_HI      = $C020
@@ -383,7 +383,10 @@ pg_loop:
         LDA #TICK_FRAMES
         STA tick_timer
         JSR move_player
+        LDA done            ; out already: nothing can catch the player now
+        BNE pg_turned
         JSR scan_cave
+pg_turned:
         LDA #0              ; forget taps: the next turn starts afresh
         STA joy_latch
 pg_checks:
@@ -604,7 +607,7 @@ mt_chk_exit:
 mt_done:
         RTS
 
-; The clock: one second less every 50 frames, beeping for the last ten.
+; The clock: one second less every 50 frames, beeping for the last nine.
 clock:
         DEC second
         BNE ck_done
@@ -1564,7 +1567,7 @@ ph_done:
 ; letting all three voices ring down smoothly through a 750 ms release tail.
 ; NOTE: STOP_MUSIC clears MUSIC_ON first so an interrupt arriving mid-routine
 ; will never overwrite SID registers while we are silencing them.
-STEP_FRAMES = 6             ; frames per 8th note on title (125 BPM at 50 Hz PAL)
+STEP_FRAMES = 6             ; frames per 16th note on title (125 BPM at 50 Hz PAL)
 JINGLE_STEP = 10            ; calmer start-tune tempo (75 BPM)
 
 start_music:
@@ -1606,6 +1609,12 @@ mus_begin:
         STA mus_flt_dir
         STA arp_step
         STA mus_fade
+        STA sfx_start       ; and no effect still running
+        STA sfx_start+1
+        STA sfx_start+2
+        STA sfx_time
+        STA sfx_time+1
+        STA sfx_time+2
         PLA
         STA v1_wait
         STA mus_step
@@ -1725,7 +1734,7 @@ ml_next:
 ml_rd:
         STA v1_note
         INY
-        LDA (mus_mel_ptr),Y ; 8th-note steps x mus_tempo
+        LDA (mus_mel_ptr),Y ; 16th-note steps x mus_tempo
         TAX
         LDA #0
         CLC
@@ -1803,7 +1812,7 @@ mus_rhythm:
         CMP #$FE
         BEQ mr_arp_j
 mr_do_hr:
-        LDA #0              ; hard-restart bass every 8th note
+        LDA #0              ; hard-restart bass every 16th note
         STA SID+12
         STA SID+13
         LDA #64
@@ -2133,7 +2142,7 @@ sfx_table:
 
 ; ---------------------------------------------------------------------------
 ; Title theme: quirky 16-bar D-minor C64 cave tune (125 BPM).
-; Notes are semitones from C2 = 1; melody lengths are in 8th-note steps.
+; Notes are semitones from C2 = 1; melody lengths are in 16th-note steps.
 ; ---------------------------------------------------------------------------
 F2  = 6
 G2  = 8

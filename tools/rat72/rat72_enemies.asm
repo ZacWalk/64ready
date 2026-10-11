@@ -310,7 +310,7 @@ wsp_y2:
         LDA t7
         CMP w_count
         BCC wsp_one
-        BEQ wsp_one         ; one more than the count, as in the web game
+        BEQ wsp_one         ; one more than the count
 wsp_done:
         RTS
 
@@ -919,7 +919,7 @@ md_w2:
         STA e_vxf,X
         LDA e_y,X
         CMP #84+32
-        LDA #1              ; 1.1 pixels a frame, away from the middle
+        LDA #1              ; 1.1 pixels a frame, towards the middle and on
         LDY #$1A
         BCC md_down
         LDA #$FE
@@ -982,6 +982,7 @@ mv_follow:
         LDA snake_on
         BEQ mf_swim
         LDA e_aux,X
+        BMI mf_swim         ; left over from an earlier snake
         ASL
         ASL
         ASL                 ; 8 frames a link behind
@@ -997,7 +998,9 @@ mv_follow:
         STA e_y,X
         RTS
 mf_swim:
-        LDA #$FF            ; the head has gone: swim on after it
+        LDA #$80            ; the head has gone: never join another snake,
+        STA e_aux,X
+        LDA #$FF            ; but swim on after it
         STA e_vx,X
         LDA #$0D
         STA e_vxf,X
@@ -1047,7 +1050,7 @@ mv_turret:
         JSR ground_x
         LDX ex
         JSR angle_to_ship
-        ; turn at most 1.6 units a frame towards it, between 6 and 122
+        ; turn 2 units a frame towards it, between 6 and 122
         SEC
         SBC e_aux,X
         BMI mt_left
@@ -1922,6 +1925,7 @@ ke_links:
         CMP #K_SEGMENT
         BNE ke_l
         LDA e_aux,Y
+        BMI ke_l            ; an earlier snake's
         ASL
         ASL
         ADC e_aux,Y
@@ -1994,6 +1998,7 @@ burst:
         BCC bu_n
         LDA #4
 bu_n:
+        CLC
         ADC #6
         STA t6              ; 6-10 bullets
         LDA e_x,X
@@ -2047,8 +2052,12 @@ wk_free:
         STA sk_vy,Y
         LDA #$CD
         STA sk_vyf,Y
-        LDA e_aux,X         ; thrown back, the way it faced
-        EOR #$FE
+        LDA e_aux,X         ; thrown back, away from the way it faced:
+        ASL                 ; +0.5 or -0.5 units a frame
+        LDA #0
+        BCS wk_vx
+        LDA #$FF
+wk_vx:
         STA sk_vx,Y
         LDA #$80
         STA sk_vxf,Y
@@ -2527,6 +2536,11 @@ uf_skdraw_j2369:
         LDA sk_x,X
         ADC sk_vx,X
         STA sk_x,X
+        CMP #240            ; off either side: gone, before x wraps round
+        BCC uf_skin
+        LDA #0
+        STA sk_t,X
+uf_skin:
         LDA sk_vyf,X        ; gravity 0.15
         CLC
         ADC #$26
@@ -2571,7 +2585,7 @@ uf_g:
         SBC #4
         CMP sk_y,X
         BCS uf_skdraw
-        ; landed: bounce at 0.45, slower each time
+        ; landed: bounce straight up, 0.75 pixels a frame
         STA sk_y,X
         LDA sk_vy,X
         BMI uf_skdraw
@@ -2590,6 +2604,7 @@ uf_bounce:
         STA sk_vyf,X
         LDA #0
         STA sk_vx,X
+        STA sk_vxf,X
         LDA #SFX_TINK
         JSR sfx_play
         LDX t7

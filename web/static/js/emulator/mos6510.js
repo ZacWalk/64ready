@@ -532,6 +532,17 @@ export class MOS6510 {
                 this.P &= ~(FLAG_C | FLAG_V);
                 if (this.A & 0x40) this.P |= FLAG_C;
                 if (((this.A >> 6) ^ (this.A >> 5)) & 0x01) this.P |= FLAG_V;
+                if (this.P & FLAG_D) {
+                    // Each BCD digit is corrected after the rotate; C comes from the high one.
+                    if ((v & 0x0f) + (v & 0x01) > 5) {
+                        this.A = (this.A & 0xf0) | ((this.A + 6) & 0x0f);
+                    }
+                    this.P &= ~FLAG_C;
+                    if ((v & 0xf0) + (v & 0x10) > 0x50) {
+                        this.A = (this.A + 0x60) & 0xff;
+                        this.P |= FLAG_C;
+                    }
+                }
                 this.cycles += 2;
                 break;
             }

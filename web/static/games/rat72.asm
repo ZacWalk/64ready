@@ -38,9 +38,9 @@
 ; - $2800-$3BFF  sprites (pointers $A0-$EF)
 ; - $3C00-$3FFF  screen B
 ; - $4000-$9FFF  the program and its data
-; - $A000-$C4FF  the music, in the RAM under BASIC
-; - $C500-$CFFF  the rest of the program (the bosses)
-; - $E000-$FDFF  variables and tables, in the RAM under the KERNAL
+; - $A000-$C47F  the music, in the RAM under BASIC
+; - $C480-$CFFF  the rest of the program (the bosses)
+; - $E000-$FF9F  variables and tables, in the RAM under the KERNAL
 ; NOTE: $01 = $35 switches BASIC and the KERNAL out to use the RAM under
 ; them. The KERNAL's interrupt handler goes too, so the interrupts come
 ; straight through the vector at $FFFE, in RAM.
@@ -444,7 +444,7 @@ bl_vx       = $E2E0
 bl_vxf      = $E300
 bl_vy       = $E320
 bl_vyf      = $E340
-; $E360-$E3EF free (shots moved to $FD00 when MAX_SHOTS grew to 24)
+; $E360-$E380 is the star cache, below; $E381-$E3EF is free
 k_type      = $E3F0         ; power-ups
 k_x         = $E3F4
 k_xf        = $E3F8
@@ -1511,8 +1511,8 @@ cs_d2:
 cs_last:
         STX copy_row
         RTS
-; Fills a whole screen (the one at A, high byte) from the stage, as at the
-; start of a stage: draws 40 columns into the other screen and copies them.
+; Fills both screens from the stage, as at the start of a stage, a column
+; at a time.
 fill_screen:
         LDA #0
         STA t8
@@ -1529,8 +1529,7 @@ fs_row:
         LDA scr_hi,X
         ADC #>SCREEN_A
         STA ptr+1
-        LDA scr_hi,X
-        ADC #>SCREEN_B
+        ADC #$38            ; screen B is $3800 after screen A
         STA ptr2+1
         LDY #0
         LDA colbuf,X
@@ -2800,10 +2799,12 @@ do_title:
         BCC tt_go
         JMP title_start
 tt_go:
+        LDA state_t+1       ; deaf to fire for the first 30 frames
+        BNE tt_ready
         LDA state_t
-        ORA state_t+1
         CMP #30
         BCC tt_wait
+tt_ready:
         LDA joy_new
         AND #JOY_FIRE
         BEQ tt_wait
@@ -3055,6 +3056,8 @@ sr_wait:
 
 do_play:
         JSR update_world
+        LDA scrolling       ; stopped: that was the last ship
+        BEQ sp_on
         ; the end of the stage: the arena
         LDA scroll_x+1
         CMP stage_len+1
@@ -6467,7 +6470,7 @@ wsp_y2:
         LDA t7
         CMP w_count
         BCC wsp_one
-        BEQ wsp_one         ; one more than the count, as in the web game
+        BEQ wsp_one         ; one more than the count
 wsp_done:
         RTS
 
@@ -7076,7 +7079,7 @@ md_w2:
         STA e_vxf,X
         LDA e_y,X
         CMP #84+32
-        LDA #1              ; 1.1 pixels a frame, away from the middle
+        LDA #1              ; 1.1 pixels a frame, towards the middle and on
         LDY #$1A
         BCC md_down
         LDA #$FE
@@ -7139,6 +7142,7 @@ mv_follow:
         LDA snake_on
         BEQ mf_swim
         LDA e_aux,X
+        BMI mf_swim         ; left over from an earlier snake
         ASL
         ASL
         ASL                 ; 8 frames a link behind
@@ -7154,7 +7158,9 @@ mv_follow:
         STA e_y,X
         RTS
 mf_swim:
-        LDA #$FF            ; the head has gone: swim on after it
+        LDA #$80            ; the head has gone: never join another snake,
+        STA e_aux,X
+        LDA #$FF            ; but swim on after it
         STA e_vx,X
         LDA #$0D
         STA e_vxf,X
@@ -7204,7 +7210,7 @@ mv_turret:
         JSR ground_x
         LDX ex
         JSR angle_to_ship
-        ; turn at most 1.6 units a frame towards it, between 6 and 122
+        ; turn 2 units a frame towards it, between 6 and 122
         SEC
         SBC e_aux,X
         BMI mt_left
@@ -8079,6 +8085,7 @@ ke_links:
         CMP #K_SEGMENT
         BNE ke_l
         LDA e_aux,Y
+        BMI ke_l            ; an earlier snake's
         ASL
         ASL
         ADC e_aux,Y
@@ -8151,6 +8158,7 @@ burst:
         BCC bu_n
         LDA #4
 bu_n:
+        CLC
         ADC #6
         STA t6              ; 6-10 bullets
         LDA e_x,X
@@ -8204,8 +8212,12 @@ wk_free:
         STA sk_vy,Y
         LDA #$CD
         STA sk_vyf,Y
-        LDA e_aux,X         ; thrown back, the way it faced
-        EOR #$FE
+        LDA e_aux,X         ; thrown back, away from the way it faced:
+        ASL                 ; +0.5 or -0.5 units a frame
+        LDA #0
+        BCS wk_vx
+        LDA #$FF
+wk_vx:
         STA sk_vx,Y
         LDA #$80
         STA sk_vxf,Y
@@ -8684,6 +8696,11 @@ uf_skdraw_j2369:
         LDA sk_x,X
         ADC sk_vx,X
         STA sk_x,X
+        CMP #240            ; off either side: gone, before x wraps round
+        BCC uf_skin
+        LDA #0
+        STA sk_t,X
+uf_skin:
         LDA sk_vyf,X        ; gravity 0.15
         CLC
         ADC #$26
@@ -8728,7 +8745,7 @@ uf_g:
         SBC #4
         CMP sk_y,X
         BCS uf_skdraw
-        ; landed: bounce at 0.45, slower each time
+        ; landed: bounce straight up, 0.75 pixels a frame
         STA sk_y,X
         LDA sk_vy,X
         BMI uf_skdraw
@@ -8747,6 +8764,7 @@ uf_bounce:
         STA sk_vyf,X
         LDA #0
         STA sk_vx,X
+        STA sk_vxf,X
         LDA #SFX_TINK
         JSR sfx_play
         LDX t7
@@ -9762,6 +9780,10 @@ card_ready:
         JSR print_big
         LDA loop
         BEQ cr_noloop
+        CMP #9              ; one digit: it stays at 9
+        BCC cr_digit
+        LDA #8
+cr_digit:
         CLC
         ADC #'1'
         STA txt_loop+5
@@ -10525,20 +10547,6 @@ ptl_c:
         BEQ pt_done
         JMP pt_line
 pt_done:
-        RTS
-
-; A (BCD) -> Y = its high digit, A = its low digit, as characters
-two_digits:
-        PHA
-        LSR
-        LSR
-        LSR
-        LSR
-        ORA #'0'
-        TAY
-        PLA
-        AND #$0F
-        ORA #'0'
         RTS
 mod_10:
 ; ===========================================================================
@@ -13810,6 +13818,20 @@ mx_loop:
         BCS mx_loop
 mx_done:
         CMP #0
+        RTS
+
+; A (BCD) -> Y = its high digit, A = its low digit, as characters
+two_digits:
+        PHA
+        LSR
+        LSR
+        LSR
+        LSR
+        ORA #'0'
+        TAY
+        PLA
+        AND #$0F
+        ORA #'0'
         RTS
 mod_14:
 ; ---- centipede leg animation frames & tables (Part 3)

@@ -20,20 +20,13 @@
 
 import { CLOCK_NTSC } from './machine.js';
 
-//
-// Preferred layout when the tune provides no relocation window.
-//
-export const DRIVER_ADDRESS = 0x0400;      // Main driver location (screen RAM)
-export const IRQ_HANDLER_ADDRESS = 0x0390; // IRQ handler in low RAM
-export const NMI_HANDLER_ADDRESS = 0x0380; // NMI handler in low RAM
-export const IRQ_FULL_ADDRESS = 0x03B0;    // Full IRQ handler (saves registers)
-
 function driverAddresses(tune) {
     const dataStart = tune.loadAddress;
     const dataEnd = dataStart + tune.data.length;
     const overlapsData = (start, end) => start < dataEnd && dataStart < end;
-    const visibleRamPage = (page) => (page >= 0x04 && page < 0xa0) ||
-        (page >= 0xc0 && page < 0xd0);
+    // RAM under whatever banking a tune chooses, clear of the tune itself
+    const freePage = (page) => ((page >= 0x04 && page < 0xa0) || (page >= 0xc0 && page < 0xd0)) &&
+        !overlapsData(page << 8, (page + 1) << 8);
 
     // These vectors cannot be relocated along with the executable driver.
     if (dataStart < 0x0200 || overlapsData(0x0314, 0x031a) || overlapsData(0xfffa, 0x10000)) {
@@ -50,24 +43,25 @@ function driverAddresses(tune) {
         if (pageLength === 0 || startPage + pageLength > 0x100) {
             throw new Error('Invalid SID driver relocation range');
         }
-        for (let page = startPage; page < startPage + pageLength; page++) {
-            if (!visibleRamPage(page) || overlapsData(page << 8, (page + 1) << 8)) {
-                throw new Error('SID driver relocation range overlaps ROM, I/O, or tune data');
-            }
+        // Some files declare a range that runs on through ROM.
+        for (let page = startPage; page < startPage + pageLength && base === null; page++) {
+            if (freePage(page)) base = page << 8;
         }
-        base = startPage << 8;
+        if (base === null) {
+            throw new Error('SID driver relocation range overlaps ROM, I/O, or tune data');
+        }
     } else {
         if (pageLength !== 0) {
             throw new Error('Invalid SID driver relocation range');
         }
-        if (!overlapsData(NMI_HANDLER_ADDRESS, NMI_HANDLER_ADDRESS + 0x100)) {
-            base = NMI_HANDLER_ADDRESS;
-        } else {
-            for (let page = 0x04; page < 0xd0; page++) {
-                if (visibleRamPage(page) && !overlapsData(page << 8, (page + 1) << 8)) {
-                    base = page << 8;
-                    break;
-                }
+        // Tunes that declare nothing still use RAM outside their own data, the
+        // cassette buffer at $033C above all, so take the largest free block.
+        let longest = 0;
+        for (let page = 0x04, run = 0; page < 0xd0; page++) {
+            run = freePage(page) ? run + 1 : 0;
+            if (run > longest) {
+                longest = run;
+                base = (page - run + 1) << 8;
             }
         }
     }
@@ -144,13 +138,13 @@ export function generatePsidDriver(tune, song) {
     const regions = [];
 
     // ========================================
-    // NMI Handler (default $0380)
+    // NMI Handler
     // ========================================
     const nmiHandlerData = [0x40];  // RTI
     regions.push({ address: addresses.nmi, data: nmiHandlerData });
 
     // ========================================
-    // IRQ Simple Handler (default $0390)
+    // IRQ Simple Handler
     // ========================================
     const irqSimpleData = [];
 
@@ -206,7 +200,7 @@ export function generatePsidDriver(tune, song) {
     regions.push({ address: addresses.irq, data: irqSimpleData });
 
     // ========================================
-    // IRQ Full Handler (default $03B0)
+    // IRQ Full Handler
     // ========================================
     const irqFullData = [];
 
@@ -259,7 +253,7 @@ export function generatePsidDriver(tune, song) {
     regions.push({ address: addresses.irqFull, data: irqFullData });
 
     // ========================================
-    // Main Driver (default $0400)
+    // Main Driver
     // ========================================
     const driverData = [];
 
@@ -305,10 +299,8 @@ export function generatePsidDriver(tune, song) {
         // Supply the running timer expected at entry, without overriding init later.
         driverData.push(0xA9, 0x01);
         driverData.push(0x8D, 0x0E, 0xDC);
-    }
 
-    if (tune.isRSID) {
-        // As the KERNAL leaves it, timer A interrupts. An RSID's init may only
+        // As the KERNAL leaves it, timer A interrupts. Init may only
         // point $0314 at its player and rely on that.
         driverData.push(0xA9, 0x81);
         driverData.push(0x8D, 0x0D, 0xDC);

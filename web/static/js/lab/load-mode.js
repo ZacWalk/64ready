@@ -9,14 +9,17 @@
 // SAVE and directory. So running a file types LOAD"NAME",8,1 and RUN into a
 // freshly started C64, as on a real one, while the drive works at warp
 // speed. A program file on its own goes into the drive on a disk made for
-// it. A cartridge plugs in and restarts the C64. The disk left in the drive
+// it. A .tap recording goes into the cassette deck (emulator/datasette.js),
+// where LOAD on its own finds it. A cartridge plugs in and restarts the C64. The disk left in the drive
 // is put back on the next visit, with whatever programs saved on it.
 //
 
 import { rom_chars } from '../emulator/roms.js';
 import { PALETTE } from '../emulator/vic-ii.js';
 import { ChipModel } from '../emulator/sid.js';
-import { D64Image, T64Image, parseP00, detectMedia } from '../emulator/disk-image.js';
+import { D64Image, D71Image, D81Image, T64Image, parseP00, detectMedia, unsupportedFormat } from '../emulator/disk-image.js';
+import { g64ToD64, lynxToD64, joinZipcodes } from '../emulator/disk-formats.js';
+import { TapImage } from '../emulator/datasette.js';
 import { Cartridge } from '../emulator/cartridge.js';
 import { unzip } from '../emulator/archive.js';
 import { downloadBlob, storage } from './files.js';
@@ -25,11 +28,25 @@ const BASIC_START = 0x0801;
 // The shelf id of the disk left in the drive, put back on the next visit.
 const DRIVE_PREFERENCE = 'turbo8bit.drive';
 const WARP_PREFERENCE = 'turbo8bit.warp';
-const KIND_NAMES = { d64: 'Disk', t64: 'Tape', prg: 'Program', p00: 'Program', crt: 'Cartridge' };
+const KIND_NAMES = { d64: 'Disk', d71: 'Disk', d81: 'Disk', t64: 'Tape', tap: 'Tape', prg: 'Program', p00: 'Program', crt: 'Cartridge' };
 // What a .zip holding several things inserts, best first.
-const INSERT_ORDER = ['d64', 't64', 'crt', 'prg', 'p00'];
+const INSERT_ORDER = ['d64', 'd81', 'd71', 't64', 'tap', 'crt', 'prg', 'p00'];
+// What can be left in the drive for the next visit.
+const DISK_IMAGES = {
+    d64: bytes => D64Image.fromBytes(bytes),
+    d71: bytes => D71Image.fromBytes(bytes),
+    d81: bytes => D81Image.fromBytes(bytes),
+    t64: bytes => T64Image.fromBytes(bytes)
+};
+const READ_ONLY_NOTES = {
+    d71: 'A 1571 disk, read as if by a 1541. Programs cannot save to it.',
+    d81: 'A 1581 disk, read as if by a 1541. Programs cannot save to it.',
+    t64: 'A tape image, read through the disk drive. Programs cannot save to it.'
+};
 // A modified disk is written back to the shelf after this quiet spell.
 const SAVE_DELAY_MS = 800;
+// "PRESS PLAY" in screen codes: LOAD is waiting for the tape.
+const PRESS_PLAY_CODES = [16, 18, 5, 19, 19, 32, 16, 12, 1, 25];
 
 //
 // The screen code a PETSCII character shows as, in the C64's upper case and
@@ -104,23 +121,50 @@ function c64Name(fileName) {
 
 //
 // Read a file, or throw an error saying why it cannot be used.
-// @returns {D64Image|T64Image|null} The disk or tape to put in the drive (a
-//   disk made for it, for a program), or null for a cartridge
+// @returns {Object|null} The disk or T64 to put in the drive (a disk made
+//   for it, for a program), the TapImage for a .tap, or null for a cartridge
 //
 function openMedia({ name, kind, bytes }) {
-    if (!kind) throw new Error('it is not a disk, tape, program or cartridge this C64 can use');
+    if (!kind) {
+        const format = unsupportedFormat(name, bytes);
+        throw new Error(format ? `it is ${format}, which this C64 cannot use`
+            : 'it is not a disk, tape, program or cartridge this C64 can use');
+    }
     if (kind === 'crt') {
         if (!new Cartridge().load(bytes.slice().buffer)) throw new Error('it is not a cartridge image this C64 can read');
         return null;
     }
-    if (kind === 't64') return T64Image.fromBytes(bytes);
-    if (kind === 'd64') return D64Image.fromBytes(bytes);
+    if (kind === 'tap') return TapImage.fromBytes(bytes);
+    if (DISK_IMAGES[kind]) return DISK_IMAGES[kind](bytes);
     const program = kind === 'p00' ? parseP00(bytes) : { nameBytes: [], prg: bytes };
     if (program.prg.length < 3) throw new Error('it has no program in it');
     const ownName = Uint8Array.from(program.nameBytes, byte => (byte === 0x2A || byte === 0x3F ? 0x2D : byte));
     const disk = D64Image.blank(c64Name(name), '64');
     disk.writeFile(ownName.length ? ownName : c64Name(name), program.prg, 'PRG');
     return disk;
+}
+
+// A raw or archived copy of a disk becomes a .d64, which programs can save to.
+function asDisk(item) {
+    const { name, kind, bytes } = item;
+    if (kind !== 'g64' && kind !== 'lnx') return item;
+    const disk = kind === 'g64' ? g64ToD64(bytes) : lynxToD64(bytes, c64Name(name));
+    return { name: name.replace(/\.[^.]*$/, '.d64'), kind: 'd64', bytes: disk.toBytes() };
+}
+
+//
+// Whether RUN starts a file: one that loads at $0801, or that loads lower
+// (over the screen, often) and holds a BASIC line there. RUN needs the zero
+// byte before the line.
+//
+function startsWithRun(image, entry) {
+    const { loadAddress } = entry;
+    if (loadAddress === BASIC_START) return true;
+    if (loadAddress === null || loadAddress > BASIC_START) return false;
+    const line = BASIC_START - loadAddress + 2;
+    const prg = image.readFile(entry);
+    const nextLine = prg[line] | (prg[line + 1] << 8);
+    return prg[line - 1] === 0 && nextLine > BASIC_START + 4 && nextLine <= BASIC_START + 0x100;
 }
 
 function drawScreenCodes(canvas, codes, foreground, background) {
@@ -159,6 +203,7 @@ const screenText = codes => codes.map(code => {
 // @param {Object} options
 // @param {C64Emulator} options.emulator
 // @param {VirtualDrive} options.drive - Drive 8, already attached
+// @param {Datasette} options.deck - The cassette deck, already attached
 // @param {MediaShelf} options.shelf
 // @param {HTMLElement} options.status
 // @param {HTMLElement} options.root - The emulator element (gets drive-busy)
@@ -166,7 +211,7 @@ const screenText = codes => codes.map(code => {
 // @param {string} [options.demoDiskUrl] - The built-in 64READY disk
 //
 export function createLoadMode({
-    emulator, drive, shelf, status, root, $, demoDiskUrl = null,
+    emulator, drive, deck, shelf, status, root, $, demoDiskUrl = null,
     showScreen = () => {}, focusScreen = () => {}
 }) {
     const say = message => { status.textContent = message; };
@@ -201,7 +246,7 @@ export function createLoadMode({
     let lastActivity = drive.activity;
     let quietFrames = QUIET_FRAMES;
     const driveBusy = () => quietFrames < QUIET_FRAMES;
-    emulator.autoWarp = () => warp && driveBusy();
+    emulator.autoWarp = () => warp && (driveBusy() || deck.loading);
     emulator.onFrame(frames => {
         if (drive.activity !== lastActivity) {
             lastActivity = drive.activity;
@@ -259,9 +304,9 @@ export function createLoadMode({
         renderShelf();
     }
 
-    function mount(image, { name, kind, id = null, readOnly = false }) {
+    function mount(image, { name, kind, id = null }) {
         flushSave();
-        drive.mount(image, { readOnly });
+        drive.mount(image);
         inDrive = { name, kind, id };
         if (id !== null) storage.set(DRIVE_PREFERENCE, String(id));
         renderDirectory();
@@ -286,8 +331,7 @@ export function createLoadMode({
         directoryList.replaceChildren(...rows);
         const download = driveCard.querySelector('[data-drive-action="download"]');
         download.hidden = image.kind !== 'd64';
-        driveNote.textContent = image.kind === 't64'
-            ? 'A tape image, read through the disk drive. Programs cannot save to it.' : '';
+        driveNote.textContent = READ_ONLY_NOTES[image.kind] ?? '';
     }
 
     function directoryRow(line, entry, header) {
@@ -306,7 +350,7 @@ export function createLoadMode({
             const actions = document.createElement('span');
             actions.className = 'dir-actions';
             const label = entry.text ?? screenText(codes);
-            if (entry.loadAddress === BASIC_START) {
+            if (startsWithRun(drive.image, entry)) {
                 actions.append(actionButton('▶ Run', `Run ${label}: LOAD it with ,8,1 then RUN`, 'go',
                     () => runFile(entry)));
             }
@@ -345,12 +389,12 @@ export function createLoadMode({
             emulator.takenOver = true;
             if (entry) drive.chooseFile(Uint8Array.from(name, ch => ch.charCodeAt(0)), entry);
             const loadAddress = entry?.loadAddress ?? BASIC_START;
-            const followUp = !start ? ''
-                : loadAddress === BASIC_START || !entry ? 'RUN\n' : `SYS ${loadAddress}\n`;
+            const usesRun = !entry || startsWithRun(image, entry);
+            const followUp = !start ? '' : usesRun ? 'RUN\n' : `SYS ${loadAddress}\n`;
             // RUN waits in the keyboard buffer while LOAD works, as when
             // typed ahead on a real C64.
             emulator.typeText(`LOAD"${name}",8,1\n${followUp}`);
-            say(start ? '' : loadAddress === BASIC_START
+            say(start ? '' : usesRun
                 ? 'Loading into BASIC memory. Type RUN to start it, or LIST to read it.'
                 : `Loading at $${loadAddress.toString(16).toUpperCase().padStart(4, '0')}. ` +
                   `Type SYS ${loadAddress} to start it, if it is machine code.`);
@@ -395,6 +439,107 @@ export function createLoadMode({
             renderShelf();
             say('The drive is empty.');
         }
+    });
+
+    // ---- The cassette deck ----
+
+    const tapeCard = $('tapeCard');
+    const tapeTitle = $('tapeTitle');
+    const tapeCounter = $('tapeCounter');
+    const tapePosition = $('tapePosition');
+    const playButton = $('tapePlay');
+    let inDeck = null;
+    // PLAY goes down by itself when LOAD asks for it.
+    let playWhenAsked = false;
+
+    const clockTime = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+    function renderDeck() {
+        tapeCard.hidden = !deck.tape;
+        if (!deck.tape) return;
+        tapeTitle.lastChild.textContent = `Tape: ${inDeck?.name ?? 'tape'}`;
+        playButton.textContent = deck.playing ? '■ Stop' : '▶ Play';
+        playButton.setAttribute('aria-pressed', String(deck.playing));
+        const time = `${clockTime(deck.seconds)} of ${clockTime(deck.tape.seconds)}`;
+        tapeCounter.textContent = time;
+        tapePosition.max = String(Math.floor(deck.tape.seconds));
+        tapePosition.value = String(Math.floor(deck.seconds));
+        tapePosition.setAttribute('aria-valuetext', time);
+    }
+
+    function askedForPlay() {
+        for (let at = 0x400; at <= 0x7E8 - PRESS_PLAY_CODES.length; at++) {
+            if (PRESS_PLAY_CODES.every((code, offset) => emulator.machine.peek(at + offset) === code)) return true;
+        }
+        return false;
+    }
+
+    let deckShown = '';
+    emulator.onFrame(() => {
+        if (!deck.tape) return;
+        if (playWhenAsked && askedForPlay()) {
+            playWhenAsked = false;
+            deck.play();
+        }
+        root.classList.toggle('tape-busy', deck.running);
+        const state = `${deck.playing} ${Math.floor(deck.seconds)}`;
+        if (state !== deckShown) {
+            deckShown = state;
+            renderDeck();
+        }
+    });
+    emulator.onMachineReset(() => {
+        playWhenAsked = false;
+        root.classList.remove('tape-busy');
+        renderDeck();
+    });
+
+    // Type LOAD on a fresh C64, press PLAY when it asks, then RUN.
+    async function runTape() {
+        const { tape } = deck;
+        if (!tape) return;
+        const request = ++runRequest;
+        say('Loading from the tape...');
+        try {
+            await emulator.resetToBasic({ fast: true });
+            if (request !== runRequest || deck.tape !== tape) return;
+            emulator.takenOver = true;
+            deck.rewind();
+            playWhenAsked = true;
+            emulator.typeText('LOAD\nRUN\n');
+            say('');
+            showScreen();
+            focusScreen();
+        } catch (error) {
+            if (request !== runRequest) return;
+            console.error('Could not load from the tape:', error);
+            say(error.message);
+        }
+    }
+
+    tapeCard.addEventListener('click', event => {
+        const action = event.target.closest('[data-tape-action]')?.dataset.tapeAction;
+        if (!action) return;
+        if (action === 'run') runTape();
+        else playWhenAsked = false;
+        if (action === 'play') {
+            if (deck.playing) deck.stop();
+            else deck.play();
+        } else if (action === 'rewind') {
+            deck.stop();
+            deck.rewind();
+        } else if (action === 'eject') {
+            deck.eject();
+            inDeck = null;
+            root.classList.remove('tape-busy');
+            renderShelf();
+            say('The cassette deck is empty.');
+        }
+        renderDeck();
+    });
+    tapePosition.addEventListener('input', () => {
+        deck.seek(Number(tapePosition.value));
+        renderDeck();
     });
 
     // ---- The cartridge port ----
@@ -449,9 +594,10 @@ export function createLoadMode({
     // ---- Inserting files ----
 
     //
-    // Put a file where it belongs: a disk or tape in the drive, a program on
-    // a disk of its own, a cartridge in the port. With autostart, run it.
-    // Throws, leaving the C64 and the shelf alone, if it cannot be used.
+    // Put a file where it belongs: a disk in the drive, a program on a disk of
+    // its own, a tape recording in the deck, a cartridge in the port. With
+    // autostart, run it. Throws, leaving the C64 and the shelf alone, if it
+    // cannot be used.
     //
     async function insert({ name, kind, bytes }, { autostart = false, id = undefined } = {}) {
         const image = openMedia({ name, kind, bytes });
@@ -462,6 +608,16 @@ export function createLoadMode({
             renderShelf();
             return;
         }
+        if (kind === 'tap') {
+            deck.insert(image);
+            inDeck = { name, id };
+            renderDeck();
+            renderShelf();
+            // A game asking for its next side reads it from here.
+            if (autostart) await runTape();
+            else say(`${name} is in the cassette deck.`);
+            return;
+        }
         if (kind === 'prg' || kind === 'p00') {
             mount(image, { name, kind: 'prg', id: null });
             inDrive.id = id;
@@ -469,21 +625,46 @@ export function createLoadMode({
             else say(`${name} is in the drive, on a disk of its own.`);
             return;
         }
-        mount(image, { name, kind, id, readOnly: kind === 't64' });
+        mount(image, { name, kind, id });
         if (autostart) await runFile(null);
         else say(`${name} is in drive 8. Run a program from its directory.`);
     }
 
-    // The things to insert in a file: itself, or what a .zip holds, best first.
-    async function unpack(name, bytes) {
+    //
+    // The things to insert in a file: itself, or what a .zip holds, best
+    // first. One that cannot be read has an error, and comes last.
+    //
+    async function unpack({ name, bytes, error }) {
+        if (error) throw error;
         const kind = detectMedia(name, bytes);
-        if (kind !== 'zip') return [{ name, kind, bytes }];
-        const usable = (await unzip(bytes))
-            .map(entry => ({ ...entry, name: entry.name.split('/').pop(), kind: detectMedia(entry.name, entry.bytes) }))
-            .filter(entry => entry.kind && entry.kind !== 'zip')
-            .sort((a, b) => INSERT_ORDER.indexOf(a.kind) - INSERT_ORDER.indexOf(b.kind));
-        if (usable.length === 0) throw new Error('it holds no disks, tapes, programs or cartridges');
-        return usable;
+        if (kind !== 'zip') return [asDisk({ name, kind, bytes })];
+        const entries = joinZipcodes(await unzip(bytes));
+        const usable = entries
+            .map(entry => ({ ...entry, name: entry.name.split(/[/\\]/).pop(), kind: detectMedia(entry.name, entry.bytes) }))
+            .filter(entry => entry.error || (entry.kind && entry.kind !== 'zip'))
+            .map(entry => {
+                try {
+                    return asDisk(entry);
+                } catch (problem) {
+                    return { name: entry.name, error: problem };
+                }
+            });
+        if (usable.length === 0) {
+            const format = entries.map(entry => unsupportedFormat(entry.name, entry.bytes)).find(Boolean);
+            throw new Error(format ? `it holds ${format}, which this C64 cannot use`
+                : 'it holds no disks, tapes, programs or cartridges');
+        }
+        const place = item => (item.error ? INSERT_ORDER.length : INSERT_ORDER.indexOf(item.kind));
+        return usable.sort((a, b) => place(a) - place(b));
+    }
+
+    // The bytes of a dropped file, or the error reading them.
+    async function readDropped(file) {
+        try {
+            return { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+        } catch (error) {
+            return { name: file.name, error };
+        }
     }
 
     function cannotUse(name, error) {
@@ -499,15 +680,17 @@ export function createLoadMode({
     async function insertFiles(files, { autostart = false } = {}) {
         let inserted = false;
         const problems = [];
-        for (const file of files) {
+        // A zipcode disk is four files, which only mean anything together.
+        for (const file of joinZipcodes(await Promise.all([...files].map(readDropped)))) {
             let items = [];
             try {
-                items = await unpack(file.name, new Uint8Array(await file.arrayBuffer()));
+                items = await unpack(file);
             } catch (error) {
                 problems.push(cannotUse(file.name, error));
             }
             for (const item of items) {
                 try {
+                    if (item.error) throw item.error;
                     if (!inserted) {
                         await insert(item, { autostart });
                         inserted = true;
@@ -547,7 +730,7 @@ export function createLoadMode({
 
     async function renderShelf() {
         const items = await shelf.list();
-        const current = new Set([inDrive?.id, cartId].filter(id => id != null));
+        const current = new Set([inDrive?.id, inDeck?.id, cartId].filter(id => id != null));
         const rows = [];
         if (demoDiskUrl) rows.push(shelfRow({ id: 'demo', name: '64READY.D64', kind: 'd64', builtIn: true }, current));
         for (const item of items) rows.push(shelfRow(item, current));
@@ -565,7 +748,8 @@ export function createLoadMode({
         const open = document.createElement('button');
         open.type = 'button';
         open.className = 'shelf-open';
-        open.title = item.kind === 'crt' ? `Plug ${item.name} in` : `Put ${item.name} in the drive`;
+        open.title = item.kind === 'crt' ? `Plug ${item.name} in`
+            : `Put ${item.name} in the ${item.kind === 'tap' ? 'cassette deck' : 'drive'}`;
         const name = document.createElement('span');
         name.className = 'shelf-name';
         name.textContent = item.name;
@@ -674,16 +858,16 @@ export function createLoadMode({
         const id = Number(storage.get(DRIVE_PREFERENCE));
         if (id && shelf.available) {
             const item = await shelf.get(id).catch(() => null);
-            if (item && (item.kind === 'd64' || item.kind === 't64')) {
+            if (item && DISK_IMAGES[item.kind]) {
                 try {
-                    const image = item.kind === 't64' ? T64Image.fromBytes(item.bytes) : D64Image.fromBytes(item.bytes);
-                    mount(image, { name: item.name, kind: item.kind, id, readOnly: item.kind === 't64' });
+                    mount(openMedia(item), { name: item.name, kind: item.kind, id });
                 } catch {
                     storage.remove(DRIVE_PREFERENCE);
                 }
             }
         }
         renderDirectory();
+        renderDeck();
         await renderShelf();
     }
 
@@ -694,6 +878,7 @@ export function createLoadMode({
         insert,
         insertFiles,
         runFile,
+        runTape,
         activate() {
             renderSettings();
             renderCartridge();

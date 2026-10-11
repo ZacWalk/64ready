@@ -75,9 +75,11 @@ async function inflateRaw(data, size, name) {
 //
 // @param {Uint8Array|ArrayBuffer|Array} input - The whole .zip file
 // @param {Object} [limits] - { maxTotalBytes, maxEntries }
-// @returns {Promise<Array<{name: string, bytes: Uint8Array}>>} Files in
-//   archive order; name keeps any folder path. Folders and macOS resource
-//   forks (__MACOSX/) are left out.
+// @returns {Promise<Array<{name: string, bytes?: Uint8Array, error?: Error}>>}
+//   Files in archive order; name keeps any folder path. Folders and macOS
+//   resource forks (__MACOSX/) are left out. A file that cannot be read has
+//   an error in place of its bytes, so it does not cost the others; if none
+//   can be read, the first error is thrown.
 //
 export async function unzip(input, { maxTotalBytes = ZIP_MAX_TOTAL_BYTES, maxEntries = ZIP_MAX_ENTRIES } = {}) {
     const bytes = zipInputBytes(input);
@@ -101,31 +103,11 @@ export async function unzip(input, { maxTotalBytes = ZIP_MAX_TOTAL_BYTES, maxEnt
     if (count === 0xFFFF || directoryOffset === 0xFFFFFFFF) throw new Error('ZIP64 archives are not supported');
     if (count > maxEntries) throw new Error(`Zip archive has ${count} entries; at most ${maxEntries} are read`);
 
-    const files = [];
-    let total = 0;
-    let at = directoryOffset;
-    for (let i = 0; i < count; i++) {
-        if (at + 46 > end || u32(at) !== ZIP_CENTRAL_HEADER) throw corrupt('bad central directory');
-        const flags = u16(at + 8);
-        const method = u16(at + 10);
-        const crc = u32(at + 16);
-        const compressedSize = u32(at + 20);
-        const size = u32(at + 24);
-        const nameLength = u16(at + 28);
-        const localOffset = u32(at + 42);
-        const name = zipEntryName(bytes.subarray(at + 46, at + 46 + nameLength), (flags & 0x800) !== 0);
-        at += 46 + nameLength + u16(at + 30) + u16(at + 32);
-
-        if (/[/\\]$/.test(name) || name.startsWith('__MACOSX/')) continue;
+    async function readEntry({ name, flags, method, crc, compressedSize, size, localOffset }) {
         if (flags & 1) throw new Error(`${name}: encrypted zip entries are not supported`);
         if (method !== 0 && method !== 8) {
             throw new Error(`${name}: compression method ${method} is not supported (only stored and deflated)`);
         }
-        total += size;
-        if (total > maxTotalBytes) {
-            throw new Error(`Zip archive expands to more than ${maxTotalBytes / (1024 * 1024)} MB`);
-        }
-
         // The local header repeats the name with its own extra field length.
         if (localOffset + 30 > bytes.length || u32(localOffset) !== ZIP_LOCAL_HEADER) {
             throw corrupt(`bad local header for ${name}`);
@@ -142,7 +124,36 @@ export async function unzip(input, { maxTotalBytes = ZIP_MAX_TOTAL_BYTES, maxEnt
             content = await inflateRaw(data, size, name);
         }
         if (zipCrc32(content) !== crc) throw corrupt(`${name} fails its CRC check`);
-        files.push({ name, bytes: content });
+        return content;
     }
+
+    const files = [];
+    let total = 0;
+    let at = directoryOffset;
+    for (let i = 0; i < count; i++) {
+        if (at + 46 > end || u32(at) !== ZIP_CENTRAL_HEADER) throw corrupt('bad central directory');
+        const flags = u16(at + 8);
+        const method = u16(at + 10);
+        const crc = u32(at + 16);
+        const compressedSize = u32(at + 20);
+        const size = u32(at + 24);
+        const nameLength = u16(at + 28);
+        const localOffset = u32(at + 42);
+        const name = zipEntryName(bytes.subarray(at + 46, at + 46 + nameLength), (flags & 0x800) !== 0);
+        at += 46 + nameLength + u16(at + 30) + u16(at + 32);
+
+        if (/[/\\]$/.test(name) || name.startsWith('__MACOSX/')) continue;
+        total += size;
+        if (total > maxTotalBytes) {
+            throw new Error(`Zip archive expands to more than ${maxTotalBytes / (1024 * 1024)} MB`);
+        }
+        try {
+            const entry = { name, flags, method, crc, compressedSize, size, localOffset };
+            files.push({ name, bytes: await readEntry(entry) });
+        } catch (error) {
+            files.push({ name, error });
+        }
+    }
+    if (files.length && files.every(file => file.error)) throw files[0].error;
     return files;
 }

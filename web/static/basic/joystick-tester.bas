@@ -9,7 +9,7 @@
 90 S=1024:C=55296: REM screen memory, and the colour of each cell
 100 REM TL, TR, BL and BR are screen codes of triangles that fill
 110 REM the top left, top right, bottom left and bottom right.
-120 TL=95:TR=105:BL=223:BR=233
+120 TL=105:TR=95:BL=223:BR=233
 130 REM NOTE: 223 and 233 are 95 and 105 reversed: adding 128 to a
 140 REM screen code shows the character in reverse.
 150 REM Where joystick 1's up, down, left, right and fire go:
@@ -20,17 +20,17 @@
 200 POKE U1,BR:POKE U1+1,BL
 210 POKE U2,BR:POKE U2+1,BL
 220 REM the down arrows,
-230 POKE D1,TL:POKE D1+1,TR
-240 POKE D2,TL:POKE D2+1,TR
+230 POKE D1,TR:POKE D1+1,TL
+240 POKE D2,TR:POKE D2+1,TL
 250 REM left,
-260 POKE L1,BR:POKE L1+40,TL
-270 POKE L2,BR:POKE L2+40,TL
+260 POKE L1,BR:POKE L1+40,TR
+270 POKE L2,BR:POKE L2+40,TR
 280 REM right,
-290 POKE R1,BL:POKE R1+40,TR
-300 POKE R2,BL:POKE R2+40,TR
+290 POKE R1,BL:POKE R1+40,TL
+300 POKE R2,BL:POKE R2+40,TL
 310 REM and the fire buttons, as 2 x 2 diamonds.
-320 POKE F1,BR:POKE F1+1,BL:POKE F1+40,TL:POKE F1+41,TR
-330 POKE F2,BR:POKE F2+1,BL:POKE F2+40,TL:POKE F2+41,TR
+320 POKE F1,BR:POKE F1+1,BL:POKE F1+40,TR:POKE F1+41,TL
+330 POKE F2,BR:POKE F2+1,BL:POKE F2+40,TR:POKE F2+41,TL
 340 REM Colour them all grey, 12, in colour memory.
 350 FOR I=0 TO 1
 360 POKE C+U1-S+I,12:POKE C+D1-S+I,12

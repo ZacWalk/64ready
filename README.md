@@ -48,9 +48,10 @@ and structured data use 64Ready consistently.
   port, and a key strip presses RUN/STOP, RESTORE, the F-keys and C=.
 - **Cinema** makes the screen as big as the window; **Full screen** fills the
   display. Pointing at the screen shows the **inspector**.
-- **LOAD** reads `.d64`, `.t64`, `.prg`, `.p00`, `.crt` and `.zip` files
-  through a virtual 1541 on drive 8, keeps them on a shelf in the browser, and
-  offers the 64READY disk of the site's own games and samples.
+- **LOAD** opens disks, tapes, programs, cartridges and zips of them
+  ([formats](docs/emulator.md#load)) through a virtual 1541 on drive 8 and a
+  cassette deck, keeps them on a shelf in the browser, and offers the 64READY
+  disk of the site's own games and samples.
 - The programs teach in their comments: `== Title ==` cards and `TRY:`,
   `WATCH:` and `NOTE:` callouts. The explain line under each editor describes
   the instruction, keyword or address under the pointer.
@@ -153,6 +154,8 @@ to preserve read-sensitive interrupt and collision latches.
 | `psid-driver.js` | The small 6502 driver that runs a SID tune's init/play routines |
 | `cartridge.js` | CRT format and bank switching |
 | `virtual-drive.js` | Drive 8: a 1541 emulated at the KERNAL's serial-bus level |
+| `disk-formats.js` | LNX, zipcode and G64 disks converted to D64 |
+| `datasette.js` | The cassette deck: `.tap` pulses, motor and PLAY |
 | `disk-image.js` | D64 and T64 images: directory, files, BAM and the `LOAD"$"` listing |
 | `archive.js` | Reads `.zip` files |
 | `assembler.js` | 6502 assembler and disassembler |
@@ -248,9 +251,12 @@ RAM and control registers, but there is no freeze button to press.
 
 **Disk drive** — a 1541 on drive 8, emulated at the KERNAL's serial-bus level:
 `LOAD`, `SAVE`, files, the directory and the command channel work, with the
-1541's own messages, on D64 (35 or 40 tracks) and read-only T64 images. The
-drive's own 6502 is not emulated, so fastloaders do not work. Drop a disk,
-program or cartridge onto the screen to run it.
+1541's own messages, on D64 (35, 40 or 42 tracks) and read-only D71, D81 and T64
+images. LNX, zipcode and unprotected G64 disks are converted to D64. The
+drive's own 6502 is not emulated, so fastloaders do not work.
+
+**Cassette deck** — `.tap` recordings are played pulse by pulse into CIA 1, so
+the KERNAL and tape turbo loaders read them with their own code.
 
 Timing is accurate per instruction rather than per cycle: the CPU runs whole
 instructions and the VIC-II steals a flat 40 cycles on a Bad Line, so effects

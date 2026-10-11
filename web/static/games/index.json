@@ -63,7 +63,7 @@
       "summary": "A sunset karate contest beneath Mt. Fuji, a pagoda and a lakeside Torii gate. Trade strikes, clashes, flying kicks and somersault backflips to score three points first and climb the belts.",
       "controls": "Fire punches. Fire with towards kicks, up high-kicks, down sweeps, up+towards flying-kicks (2 pts), away backflips. Up blocks, down ducks.",
       "highlights": [
-        "One raster interrupt paints the sunset sky and twilight bay across fourteen bands, then at row 15 sets the uncluttered grey arena floor and multiplexes all eight hardware sprites from the sky sun and crane to the two 2x2 (48x42) multicolour fighters below.",
+        "One raster interrupt paints the sunset sky and twilight bay across thirteen bands, then at row 15 sets the uncluttered grey arena floor and multiplexes all eight hardware sprites from the sky sun and crane to the two 2x2 (48x42) multicolour fighters below.",
         "Seventeen martial-arts poses with grounded black shadows (plus live floor shadows during leaps) are stored facing right; MIRROR_P2_POSE mirrors the red fighter on demand using a 256-byte lookup table.",
         "Moves live in a table with smooth knockback slides, height-matched impact flashes and belt-scaled opponent counterplay."
       ],

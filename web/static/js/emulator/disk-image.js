@@ -5,10 +5,12 @@
 // Pure data: nothing here touches the machine or the DOM. VirtualDrive
 // (virtual-drive.js) serves these images to the KERNAL's serial routines.
 //
-// - D64Image: a 1541 disk (35 or 40 tracks, with or without error bytes).
+// - D64Image: a 1541 disk (35, 40 or 42 tracks, with or without error bytes).
 //   Reads and writes files the way 1541 DOS 2.6 does, so a disk written
 //   here looks like one a real drive wrote: same directory layout, name
 //   matching, block allocation and LOAD"$" listing.
+// - D71Image, D81Image: read-only double-sided 1571 and 3.5-inch 1581 disks,
+//   served as if by a 1541.
 // - T64Image: a read-only tape container presented as a disk.
 // - parseP00(): PC64's wrapper around a single file.
 // - detectMedia(): what a dropped file is, from its name and magic bytes.
@@ -178,7 +180,8 @@ function startsWithText(bytes, text) {
 // DIRECTORY ENTRIES, NAME MATCHING AND THE LOAD"$" LISTING
 // ============================================================================
 
-const FILE_TYPES = ['DEL', 'SEQ', 'PRG', 'USR', 'REL'];
+// CBM is a partition on a 1581 disk
+const FILE_TYPES = ['DEL', 'SEQ', 'PRG', 'USR', 'REL', 'CBM'];
 const FILE_TYPE_CODES = { DEL: 0, SEQ: 1, PRG: 2, USR: 3, REL: 4 };
 const TYPE_CLOSED = 0x80;
 const TYPE_LOCKED = 0x40;
@@ -356,99 +359,43 @@ function publicEntry(fields) {
 }
 
 // ============================================================================
-// D64: 1541 DISK IMAGE
+// WHAT ALL COMMODORE DISKS SHARE
 // ============================================================================
 
-// Image size -> geometry. Images with error bytes carry one byte per sector
-// after the sector data; they are kept as they are and ignored.
-const D64_LAYOUTS = new Map([
-    [174848, { tracks: 35, sectors: 683 }],
-    [175531, { tracks: 35, sectors: 683 }],
-    [196608, { tracks: 40, sectors: 768 }],
-    [197376, { tracks: 40, sectors: 768 }],
-]);
-const D64_DIR_TRACK = 18;
-// DOS 2.6 keeps a BAM for tracks 1-35 only. Tracks 36-40 of a 40-track
-// image can be read, but this drive, like a stock 1541, never allocates them.
-const D64_BAM_TRACKS = 35;
-const D64_FILE_INTERLEAVE = 10;
-const D64_DIR_INTERLEAVE = 3;
-const D64_BAM_NAME = 0x90;
-
-function d64SectorsPerTrack(track) {
-    if (track <= 17) return 21;
-    if (track <= 24) return 19;
-    if (track <= 30) return 18;
-    return 17;
-}
-
-// D64_TRACK_START[t] = index of track t's sector 0 in the image
-const D64_TRACK_START = (() => {
-    const start = [0, 0];
-    for (let track = 1; track <= 40; track++) start.push(start[track] + d64SectorsPerTrack(track));
-    return start;
-})();
-
-export class D64Image {
-    //
-    // @param {Uint8Array|ArrayBuffer|Array} input - A whole .d64 file
-    // @returns {D64Image} An image owning a copy of the bytes
-    //
-    static fromBytes(input) {
-        const bytes = asBytes(input);
-        const layout = D64_LAYOUTS.get(bytes.length);
-        if (!layout) {
-            throw new Error(`Not a D64 disk image: ${bytes.length} bytes ` +
-                '(a 35-track image has 174848, a 40-track image 196608)');
-        }
-        return new D64Image(bytes.slice(), layout.tracks, layout.sectors);
-    }
-
-    //
-    // A freshly formatted 35-track disk, as N:name,id leaves it.
-    //
-    static blank(name = '', id = '00') {
-        const image = new D64Image(new Uint8Array(174848), 35, 683);
-        image.format(name, id);
-        return image;
-    }
-
-    constructor(bytes, tracks, sectors) {
+//
+// Reading a disk: 256-byte sectors, files chained through their first two
+// bytes, and a directory chain on one track. The drives differ in where the
+// directory is (layout: its track, the first sector of its chain, and where
+// the 23 bytes of name, ID and DOS type start in sector 0) and in
+// sectorIndex() and blocksFree, which a subclass gives. Read-only unless the
+// subclass can write.
+//
+class CbmDiskImage {
+    constructor(bytes, sectors, layout) {
         this.bytes = bytes;
-        this.tracks = tracks;
         this.sectorCount = sectors;
-    }
-
-    get kind() {
-        return 'd64';
+        this.layout = layout;
     }
 
     get writable() {
-        return true;
+        return false;
     }
 
-    // Disk name from the BAM, without its $A0 padding
+    headerText() {
+        const offset = this.sectorOffset(this.layout.track, 0) + this.layout.nameOffset;
+        return this.bytes.subarray(offset, offset + 23);
+    }
+
+    // Disk name from the header block, without its $A0 padding
     get name() {
-        const offset = this.sectorOffset(D64_DIR_TRACK, 0);
-        return petsciiToDisplayText(trimNamePadding(this.bytes.subarray(offset + D64_BAM_NAME, offset + 0xA0)));
+        return petsciiToDisplayText(trimNamePadding(this.headerText().subarray(0, 16)));
     }
 
     // The five characters shown after the name in the listing header:
     // normally the disk ID, a space and the DOS type, as in "01 2A".
     get id() {
-        const offset = this.sectorOffset(D64_DIR_TRACK, 0);
-        const field = this.bytes.slice(offset + 0xA2, offset + 0xA7).map((c) => (c === NAME_PAD ? 0x20 : c));
+        const field = this.headerText().slice(18).map((c) => (c === NAME_PAD ? 0x20 : c));
         return petsciiToDisplayText(field).trimEnd();
-    }
-
-    // As the 1541 counts them: tracks 1-35 except the directory track
-    get blocksFree() {
-        const bam = this.sectorOffset(D64_DIR_TRACK, 0);
-        let free = 0;
-        for (let track = 1; track <= D64_BAM_TRACKS; track++) {
-            if (track !== D64_DIR_TRACK) free += this.bytes[bam + 4 * track];
-        }
-        return free;
     }
 
     //
@@ -487,6 +434,231 @@ export class D64Image {
         return this.readChain(file.track, file.sector);
     }
 
+    writeFile() {
+        throw new DiskError(26);
+    }
+
+    scratch() {
+        throw new DiskError(26);
+    }
+
+    rename() {
+        throw new DiskError(26);
+    }
+
+    format() {
+        throw new DiskError(26);
+    }
+
+    validate() {
+        throw new DiskError(26);
+    }
+
+    // A copy of the whole image, error bytes included, e.g. for a download
+    toBytes() {
+        return this.bytes.slice();
+    }
+
+    //
+    // What LOAD"$",8 loads (see buildDirectoryProgram).
+    // @param {string|Uint8Array} [filter] - Patterns after "$:", e.g. "A*,B*=P"
+    //
+    directoryProgram(filter) {
+        return buildDirectoryProgram(this.headerText(), this.directory(), this.blocksFree, parseListingFilter(filter));
+    }
+
+    //
+    // The directory read as a sequential file from its header block, as OPEN 2,8,2,"$"
+    // returns it on a 1541 (any secondary address other than 0).
+    //
+    rawDirectory() {
+        return this.readChain(this.layout.track, 0);
+    }
+
+    sectorOffset(track, sector) {
+        const index = this.sectorIndex(track, sector);
+        return index < 0 ? -1 : index * 256;
+    }
+
+    readChain(track, sector) {
+        const parts = [];
+        let length = 0;
+        const visited = new Uint8Array(this.sectorCount);
+        while (track !== 0) {
+            const index = this.sectorIndex(track, sector);
+            if (index < 0 || visited[index]) break;
+            visited[index] = 1;
+            const offset = index * 256;
+            const nextTrack = this.bytes[offset];
+            const nextSector = this.bytes[offset + 1];
+            // In the last block, byte 1 is the index of the last byte used.
+            const end = nextTrack === 0 ? Math.max(nextSector, 1) + 1 : 256;
+            parts.push(this.bytes.subarray(offset + 2, offset + end));
+            length += end - 2;
+            track = nextTrack;
+            sector = nextSector;
+        }
+        const data = new Uint8Array(length);
+        let position = 0;
+        for (const part of parts) {
+            data.set(part, position);
+            position += part.length;
+        }
+        return data;
+    }
+
+    // Like DOS, the directory starts at a fixed block whatever the header's link says.
+    directorySectors() {
+        const sectors = [];
+        const visited = new Uint8Array(this.sectorCount);
+        let { track, firstSector: sector } = this.layout;
+        while (track !== 0) {
+            const index = this.sectorIndex(track, sector);
+            if (index < 0 || visited[index]) break;
+            visited[index] = 1;
+            sectors.push([track, sector]);
+            track = this.bytes[index * 256];
+            sector = this.bytes[index * 256 + 1];
+        }
+        return sectors;
+    }
+
+    // Byte offsets of the 32-byte directory slots, eight per sector
+    slotOffsets() {
+        const slots = [];
+        for (const [track, sector] of this.directorySectors()) {
+            const offset = this.sectorOffset(track, sector);
+            for (let i = 0; i < 8; i++) slots.push(offset + 32 * i);
+        }
+        return slots;
+    }
+
+    entryAt(slot) {
+        const b = this.bytes;
+        const typeByte = b[slot + 2];
+        const track = b[slot + 3];
+        const sector = b[slot + 4];
+        let loadAddress = null;
+        if ((typeByte & 0x0F) === FILE_TYPE_CODES.PRG) {
+            const offset = this.sectorOffset(track, sector);
+            if (offset >= 0 && (b[offset] !== 0 || b[offset + 1] >= 3)) {
+                loadAddress = b[offset + 2] | (b[offset + 3] << 8);
+            }
+        }
+        return publicEntry({
+            nameField: b.slice(slot + 5, slot + 21),
+            typeByte,
+            blocks: b[slot + 30] | (b[slot + 31] << 8),
+            track,
+            sector,
+            loadAddress,
+            slot,
+        });
+    }
+
+    resolveEntry(entry) {
+        if (entry && typeof entry === 'object' && entry.nameField) return entry;
+        const found = this.findFile(entry);
+        if (!found) throw new DiskError(62);
+        return found;
+    }
+}
+
+// ============================================================================
+// D64: 1541 DISK IMAGE
+// ============================================================================
+
+// Image size -> geometry. Images with error bytes carry one byte per sector
+// after the sector data; they are kept as they are and ignored.
+const D64_LAYOUTS = new Map([
+    [174848, { tracks: 35, sectors: 683 }],
+    [175531, { tracks: 35, sectors: 683 }],
+    [196608, { tracks: 40, sectors: 768 }],
+    [197376, { tracks: 40, sectors: 768 }],
+    [205312, { tracks: 42, sectors: 802 }],
+    [206114, { tracks: 42, sectors: 802 }],
+]);
+const D64_DIR_TRACK = 18;
+// DOS 2.6 keeps a BAM for tracks 1-35 only. The tracks beyond, in a longer
+// image, can be read, but this drive, like a stock 1541, never allocates them.
+const D64_BAM_TRACKS = 35;
+const D64_FILE_INTERLEAVE = 10;
+const D64_DIR_INTERLEAVE = 3;
+const D64_BAM_NAME = 0x90;
+const D64_LAYOUT = Object.freeze({ track: D64_DIR_TRACK, firstSector: 1, nameOffset: D64_BAM_NAME });
+
+function d64SectorsPerTrack(track) {
+    if (track <= 17) return 21;
+    if (track <= 24) return 19;
+    if (track <= 30) return 18;
+    return 17;
+}
+
+// D64_TRACK_START[t] = index of track t's sector 0 in the image
+const D64_TRACK_START = (() => {
+    const start = [0, 0];
+    for (let track = 1; track <= 42; track++) start.push(start[track] + d64SectorsPerTrack(track));
+    return start;
+})();
+
+// A 35-track image cut short, after a whole sector and past the directory:
+// the missing sectors read as empty.
+function isShortD64(size) {
+    return size % 256 === 0 && size < 683 * 256 && size >= D64_TRACK_START[D64_DIR_TRACK + 1] * 256;
+}
+
+export class D64Image extends CbmDiskImage {
+    //
+    // @param {Uint8Array|ArrayBuffer|Array} input - A .d64 file, perhaps cut short
+    // @returns {D64Image} An image owning a copy of the bytes
+    //
+    static fromBytes(input) {
+        const bytes = asBytes(input);
+        if (isShortD64(bytes.length)) {
+            const whole = new Uint8Array(683 * 256);
+            whole.set(bytes);
+            return new D64Image(whole, 35, 683);
+        }
+        const layout = D64_LAYOUTS.get(bytes.length);
+        if (!layout) {
+            throw new Error(`Not a D64 disk image: ${bytes.length} bytes ` +
+                '(a 35-track image has 174848, a 40-track image 196608)');
+        }
+        return new D64Image(bytes.slice(), layout.tracks, layout.sectors);
+    }
+
+    //
+    // A freshly formatted 35-track disk, as N:name,id leaves it.
+    //
+    static blank(name = '', id = '00') {
+        const image = new D64Image(new Uint8Array(174848), 35, 683);
+        image.format(name, id);
+        return image;
+    }
+
+    constructor(bytes, tracks, sectors) {
+        super(bytes, sectors, D64_LAYOUT);
+        this.tracks = tracks;
+    }
+
+    get kind() {
+        return 'd64';
+    }
+
+    get writable() {
+        return true;
+    }
+
+    // As the 1541 counts them: tracks 1-35 except the directory track
+    get blocksFree() {
+        const bam = this.sectorOffset(D64_DIR_TRACK, 0);
+        let free = 0;
+        for (let track = 1; track <= D64_BAM_TRACKS; track++) {
+            if (track !== D64_DIR_TRACK) free += this.bytes[bam + 4 * track];
+        }
+        return free;
+    }
+
     //
     // Write a file as DOS 2.6 does: blocks allocated with interleave 10
     // outward from the directory track, the entry in the first free slot.
@@ -517,22 +689,36 @@ export class D64Image {
                 // old blocks stay allocated until a validate.
                 this.bytes[existing.slot + 2] = 0;
             }
+            if (slot < 0) return this.addEntry(fileName, content, TYPE_CLOSED | typeCode);
             const chain = this.allocateChain(Math.ceil(content.length / 254));
             this.writeChain(chain, content);
-            if (slot >= 0) {
-                const oldTrack = this.bytes[slot + 3];
-                const oldSector = this.bytes[slot + 4];
-                this.writeEntry(slot, TYPE_CLOSED | typeCode, chain[0], fileName, chain.length);
-                this.freeChain(oldTrack, oldSector);
-            } else {
-                slot = this.allocateSlot();
-                this.writeEntry(slot, TYPE_CLOSED | typeCode, chain[0], fileName, chain.length);
-            }
+            const oldTrack = this.bytes[slot + 3];
+            const oldSector = this.bytes[slot + 4];
+            this.writeEntry(slot, TYPE_CLOSED | typeCode, chain[0], fileName, chain.length);
+            this.freeChain(oldTrack, oldSector);
             return this.entryAt(slot);
         } catch (error) {
             this.bytes.set(snapshot);
             throw error;
         }
+    }
+
+    //
+    // Copy a file from an archive of another disk: any name that disk had
+    // will do, even one with a wildcard in it or one already here. A failure
+    // (72, DISK FULL) can leave the image half written.
+    //
+    addFile(name, data, type) {
+        const content = data.length ? data : Uint8Array.of(0x0D);
+        return this.addEntry(name.slice(0, 16), content, TYPE_CLOSED | (FILE_TYPE_CODES[type] ?? FILE_TYPE_CODES.PRG));
+    }
+
+    addEntry(name, content, typeByte) {
+        const chain = this.allocateChain(Math.ceil(content.length / 254));
+        this.writeChain(chain, content);
+        const slot = this.allocateSlot();
+        this.writeEntry(slot, typeByte, chain[0], name, chain.length);
+        return this.entryAt(slot);
     }
 
     //
@@ -655,29 +841,6 @@ export class D64Image {
         }
     }
 
-    // A copy of the whole image, error bytes included, e.g. for a download
-    toBytes() {
-        return this.bytes.slice();
-    }
-
-    //
-    // What LOAD"$",8 loads (see buildDirectoryProgram).
-    // @param {string|Uint8Array} [filter] - Patterns after "$:", e.g. "A*,B*=P"
-    //
-    directoryProgram(filter) {
-        const bam = this.sectorOffset(D64_DIR_TRACK, 0);
-        const header = this.bytes.subarray(bam + D64_BAM_NAME, bam + 0xA7);
-        return buildDirectoryProgram(header, this.directory(), this.blocksFree, parseListingFilter(filter));
-    }
-
-    //
-    // The directory read as a sequential file from 18/0, as OPEN 2,8,2,"$"
-    // returns it on a 1541 (any secondary address other than 0).
-    //
-    rawDirectory() {
-        return this.readChain(D64_DIR_TRACK, 0);
-    }
-
     // ------------------------------------------------------------------------
     // Sectors and the BAM
     // ------------------------------------------------------------------------
@@ -685,38 +848,6 @@ export class D64Image {
     sectorIndex(track, sector) {
         if (track < 1 || track > this.tracks || sector >= d64SectorsPerTrack(track)) return -1;
         return D64_TRACK_START[track] + sector;
-    }
-
-    sectorOffset(track, sector) {
-        const index = this.sectorIndex(track, sector);
-        return index < 0 ? -1 : index * 256;
-    }
-
-    readChain(track, sector) {
-        const parts = [];
-        let length = 0;
-        const visited = new Uint8Array(this.sectorCount);
-        while (track !== 0) {
-            const index = this.sectorIndex(track, sector);
-            if (index < 0 || visited[index]) break;
-            visited[index] = 1;
-            const offset = index * 256;
-            const nextTrack = this.bytes[offset];
-            const nextSector = this.bytes[offset + 1];
-            // In the last block, byte 1 is the index of the last byte used.
-            const end = nextTrack === 0 ? Math.max(nextSector, 1) + 1 : 256;
-            parts.push(this.bytes.subarray(offset + 2, offset + end));
-            length += end - 2;
-            track = nextTrack;
-            sector = nextSector;
-        }
-        const data = new Uint8Array(length);
-        let position = 0;
-        for (const part of parts) {
-            data.set(part, position);
-            position += part.length;
-        }
-        return data;
     }
 
     bamBitOffset(track, sector) {
@@ -856,63 +987,6 @@ export class D64Image {
     // Directory
     // ------------------------------------------------------------------------
 
-    // Like DOS, the directory starts at 18/1 whatever the BAM's link says.
-    directorySectors() {
-        const sectors = [];
-        const visited = new Uint8Array(this.sectorCount);
-        let track = D64_DIR_TRACK;
-        let sector = 1;
-        while (track !== 0) {
-            const index = this.sectorIndex(track, sector);
-            if (index < 0 || visited[index]) break;
-            visited[index] = 1;
-            sectors.push([track, sector]);
-            track = this.bytes[index * 256];
-            sector = this.bytes[index * 256 + 1];
-        }
-        return sectors;
-    }
-
-    // Byte offsets of the 32-byte directory slots, eight per sector
-    slotOffsets() {
-        const slots = [];
-        for (const [track, sector] of this.directorySectors()) {
-            const offset = this.sectorOffset(track, sector);
-            for (let i = 0; i < 8; i++) slots.push(offset + 32 * i);
-        }
-        return slots;
-    }
-
-    entryAt(slot) {
-        const b = this.bytes;
-        const typeByte = b[slot + 2];
-        const track = b[slot + 3];
-        const sector = b[slot + 4];
-        let loadAddress = null;
-        if ((typeByte & 0x0F) === FILE_TYPE_CODES.PRG) {
-            const offset = this.sectorOffset(track, sector);
-            if (offset >= 0 && (b[offset] !== 0 || b[offset + 1] >= 3)) {
-                loadAddress = b[offset + 2] | (b[offset + 3] << 8);
-            }
-        }
-        return publicEntry({
-            nameField: b.slice(slot + 5, slot + 21),
-            typeByte,
-            blocks: b[slot + 30] | (b[slot + 31] << 8),
-            track,
-            sector,
-            loadAddress,
-            slot,
-        });
-    }
-
-    resolveEntry(entry) {
-        if (entry && typeof entry === 'object' && entry.nameField) return entry;
-        const found = this.findFile(entry);
-        if (!found) throw new DiskError(62);
-        return found;
-    }
-
     writeEntry(slot, typeByte, [track, sector], name, blocks) {
         const b = this.bytes;
         b[slot + 2] = typeByte;
@@ -949,12 +1023,86 @@ export class D64Image {
 }
 
 // ============================================================================
+// D71 AND D81: 1571 AND 1581 DISK IMAGES, READ ONLY
+// ============================================================================
+
+const D71_SECTORS = 2 * 683;
+const D81_SECTORS = 80 * 40;
+// Plain, and with an error byte for each sector
+const D71_SIZES = [D71_SECTORS * 256, D71_SECTORS * 257];
+const D81_SIZES = [D81_SECTORS * 256, D81_SECTORS * 257];
+
+//
+// A double-sided 1571 disk: tracks 36-70 are the second side, laid out as
+// tracks 1-35, with their free counts at $DD in the first side's BAM.
+//
+export class D71Image extends CbmDiskImage {
+    static fromBytes(input) {
+        const bytes = asBytes(input);
+        if (!D71_SIZES.includes(bytes.length)) throw new Error(`Not a D71 disk image: ${bytes.length} bytes`);
+        return new D71Image(bytes.slice(), D71_SECTORS, D64_LAYOUT);
+    }
+
+    get kind() {
+        return 'd71';
+    }
+
+    get blocksFree() {
+        const bam = this.sectorOffset(D64_DIR_TRACK, 0);
+        let free = 0;
+        for (let track = 1; track <= D64_BAM_TRACKS; track++) {
+            if (track !== D64_DIR_TRACK) free += this.bytes[bam + 4 * track] + this.bytes[bam + 0xDC + track];
+        }
+        return free;
+    }
+
+    sectorIndex(track, sector) {
+        const side = track > 35 ? 1 : 0;
+        const onSide = track - 35 * side;
+        if (onSide < 1 || onSide > 35 || sector >= d64SectorsPerTrack(onSide)) return -1;
+        return 683 * side + D64_TRACK_START[onSide] + sector;
+    }
+}
+
+//
+// A 3.5 inch 1581 disk: 80 tracks of 40 sectors, the directory from 40/3 and
+// the BAM in 40/1 and 40/2. Partitions list as CBM files but do not open.
+//
+export class D81Image extends CbmDiskImage {
+    static fromBytes(input) {
+        const bytes = asBytes(input);
+        if (!D81_SIZES.includes(bytes.length)) throw new Error(`Not a D81 disk image: ${bytes.length} bytes`);
+        return new D81Image(bytes.slice(), D81_SECTORS, { track: 40, firstSector: 3, nameOffset: 0x04 });
+    }
+
+    get kind() {
+        return 'd81';
+    }
+
+    get blocksFree() {
+        let free = 0;
+        for (let track = 1; track <= 80; track++) {
+            if (track === 40) continue;
+            free += this.bytes[this.sectorOffset(40, track <= 40 ? 1 : 2) + 0x10 + 6 * ((track - 1) % 40)];
+        }
+        return free;
+    }
+
+    sectorIndex(track, sector) {
+        return track < 1 || track > 80 || sector >= 40 ? -1 : (track - 1) * 40 + sector;
+    }
+}
+
+// ============================================================================
 // T64: TAPE CONTAINER
 // ============================================================================
 
-// "C64S tape image file", "C64 tape image file" and a few other variants
+const TAP_MAGIC = 'C64-TAPE-RAW';
+
+// "C64S tape image file", "C64 tape image file" and a few other variants,
+// but not a .tap recording of the tape signal, which starts "C64-TAPE-RAW"
 function isT64(bytes) {
-    if (!startsWithText(bytes, 'C64')) return false;
+    if (!startsWithText(bytes, 'C64') || startsWithText(bytes, TAP_MAGIC)) return false;
     const header = String.fromCharCode(...bytes.subarray(0, 32)).toLowerCase();
     return header.includes('tape');
 }
@@ -1104,9 +1252,31 @@ export function parseP00(input) {
     return { name: petsciiToDisplayText(name), nameBytes: name, prg: bytes.slice(26) };
 }
 
+const UNSUPPORTED_FORMATS = {
+    nib: 'an NIB disk image',
+    d80: 'a D80 disk image', d82: 'a D82 disk image',
+    ark: 'an ARK archive', arc: 'an ARC archive',
+    sda: 'a self-dissolving archive', sfx: 'a self-extracting archive', sid: 'a SID tune', vsf: 'a VICE snapshot',
+    rar: 'a RAR archive', '7z': 'a 7-Zip archive', gz: 'a gzip archive'
+};
+
+const fileExtension = (fileName) => (/\.([^./\\]+)$/.exec(String(fileName)) ?? [])[1]?.toLowerCase() ?? '';
+
 //
-// What a dropped file is: 'd64', 't64', 'prg', 'p00', 'crt', 'zip' or null.
-// Magic bytes win over the extension; a D64 has none, so its size decides.
+// The name of a format this drive knows of but cannot read, or null.
+// @returns {string|null} With its article, as in "an ARK archive"
+//
+export function unsupportedFormat(fileName, input = null) {
+    const bytes = input === null ? new Uint8Array(0) : asBytes(input);
+    const zipcode = /^([1-6]!!|[a-z]!)/i.exec(String(fileName).split(/[/\\]/).pop());
+    if (zipcode) return zipcode[1].length > 2 ? 'a six-pack zipcode archive' : 'a file-pack zipcode archive';
+    return UNSUPPORTED_FORMATS[fileExtension(fileName)] ?? null;
+}
+
+//
+// What a dropped file is: 'd64', 'd71', 'd81', 'g64', 't64', 'tap', 'lnx',
+// 'prg', 'p00', 'crt', 'zip' or null. Magic bytes win over the extension; a D64, D71
+// or D81 has none, so its size decides.
 //
 export function detectMedia(fileName = '', input = null) {
     const bytes = input === null || input === undefined ? new Uint8Array(0) : asBytes(input);
@@ -1115,9 +1285,13 @@ export function detectMedia(fileName = '', input = null) {
     if (startsWithText(bytes, 'C64 CARTRIDGE')) return 'crt';
     if (startsWithText(bytes, 'C64File\0')) return 'p00';
     if (isT64(bytes)) return 't64';
+    if (startsWithText(bytes, TAP_MAGIC)) return 'tap';
+    if (startsWithText(bytes, 'GCR-1541')) return 'g64';
     if (D64_LAYOUTS.has(bytes.length)) return 'd64';
-    const extension = (/\.([^./\\]+)$/.exec(String(fileName)) ?? [])[1]?.toLowerCase() ?? '';
-    if (['d64', 't64', 'prg', 'crt', 'zip'].includes(extension)) return extension;
+    if (D71_SIZES.includes(bytes.length)) return 'd71';
+    if (D81_SIZES.includes(bytes.length)) return 'd81';
+    const extension = fileExtension(fileName);
+    if (['d64', 'd71', 'd81', 'g64', 't64', 'tap', 'lnx', 'prg', 'crt', 'zip'].includes(extension)) return extension;
     if (/^p\d\d$/.test(extension)) return 'p00';
     return null;
 }

@@ -52,7 +52,7 @@ BASE_SPEED    = 2           ; pixels per frame
 SHOT_SPEED    = 6           ; pixels per frame (keep it below 8, a character)
 MAX_SHOTS     = 2           ; player shots in flight at once (sprites 1-2)
 SHOT_DELAY    = 8           ; frames between consecutive shots
-BOMB_SPEED    = 2           ; pixels per frame
+BOMB_SPEED    = 2           ; pixels per frame (8 at most, or some miss)
 MAX_BOMBS     = 3           ; bombs falling at once (sprites 3-5)
 
 ; ---------------------------------------------------------------------------
@@ -1116,6 +1116,14 @@ ms_loop:
         LDA spr_on
         AND bit_mask,X
         BEQ ms_next
+        LDA #0              ; has the armada just stepped onto the tip?
+        JSR sprite_cell
+        CMP #C_ALIEN_A
+        BCC ms_fly
+        CMP #C_BANG
+        BCC ms_alien
+ms_fly:
+        LDX cur_shot
         LDA SPR_Y,X
         SEC
         SBC #SHOT_SPEED
@@ -1133,6 +1141,7 @@ ms_loop:
         BCC ms_shield
         CMP #C_BANG         ; screen codes 64-75 are aliens
         BCS ms_shield
+ms_alien:
         JSR hit_alien
         JMP ms_remove
 ms_shield:
@@ -1578,9 +1587,11 @@ uh_col:
         STA COLORS+2*40+2,Y
         LDA #50
         STA ufo_text_timer
-        LDA #0              ; stop the siren
-        STA sfx_time
+        LDA sfx_start       ; a shot starting now replaces the siren itself
+        BNE uh_boom
+        STA sfx_time        ; stop the siren
         STA SID+4
+uh_boom:
         LDA #SFX_UFO_BOOM
         LDX #1
         JMP sfx_play

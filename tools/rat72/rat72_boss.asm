@@ -1205,3 +1205,17 @@ mx_loop:
 mx_done:
         CMP #0
         RTS
+
+; A (BCD) -> Y = its high digit, A = its low digit, as characters
+two_digits:
+        PHA
+        LSR
+        LSR
+        LSR
+        LSR
+        ORA #'0'
+        TAY
+        PLA
+        AND #$0F
+        ORA #'0'
+        RTS

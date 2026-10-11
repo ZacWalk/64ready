@@ -82,6 +82,8 @@ def load_page():
             "emulator/vic-ii.js",
             "emulator/sid.js",
             "emulator/disk-image.js",
+            "emulator/disk-formats.js",
+            "emulator/datasette.js",
             "emulator/cartridge.js",
             "emulator/virtual-drive.js",
             "lab/load-mode.js",
@@ -123,12 +125,13 @@ def load_page():
             get: async id => stored[id - 1], touch: async () => {}, remove: async () => {}
         };
         const drive = new VirtualDrive();
+        const deck = new Datasette();
         const status = element();
         const emulator = {
             machine: { cartridge: null, sid: { getChipModel: () => 0 } },
             onFrame() {}, onMachineReset() {}
         };
-        const load = createLoadMode({ emulator, drive, shelf, status, root: element(), $ });
+        const load = createLoadMode({ emulator, drive, deck, shelf, status, root: element(), $ });
         const file = (name, bytes) => ({ name, arrayBuffer: async () => Uint8Array.from(bytes).buffer });
         const diskFile = name => file(name, D64Image.blank('DISK', '01').toBytes());
         const PRG = [0x01, 0x08, 0, 0];
@@ -177,6 +180,72 @@ def test_a_file_that_cannot_be_used_is_refused_with_a_message(load_page, name):
     load_page.eval(f"load.insertFiles([file('{name}', [1, 2, 3])])")
     assert load_page.eval("stored.length") == 0
     assert load_page.eval("status.textContent").startswith(f"Could not use {name}: ")
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("side.nib", "MNIB-1541-RAW", "an NIB disk image"),
+        ("games.ark", "x", "an ARK archive"),
+        ("1!!games", "x", "a six-pack zipcode archive"),
+    ],
+)
+def test_a_known_but_unsupported_format_is_named(load_page, name, text, expected):
+    load_page.eval(
+        f"load.insertFiles([file('{name}', Array.from('{text}', c => c.charCodeAt(0)))])"
+    )
+    assert load_page.eval("stored.length") == 0
+    assert expected in load_page.eval("status.textContent")
+
+
+@pytest.mark.parametrize(
+    ("prg", "typed"),
+    [
+        ([0x01, 0x08, 0x0B, 0x08, 10, 0, 0x9E], "RUN"),
+        ([0xFF, 0x07, 0xAA, 0x00, 0x0B, 0x08, 10, 0, 0x9E], "RUN"),
+        ([0xFF, 0x07, 0xAA, 0xEA, 0x4C, 0x00, 0x10, 0, 0], "SYS 2047"),
+        ([0x00, 0xC0, 0x60], "SYS 49152"),
+    ],
+)
+def test_a_program_starts_with_run_when_it_puts_basic_at_0801(load_page, prg, typed):
+    load_page.eval(
+        """globalThis.typed = '';
+        emulator.resetToBasic = async () => {};
+        emulator.typeText = text => { typed = text; };"""
+    )
+    load_page.eval(
+        f"load.insertFiles([file('game.prg', {prg})], {{ autostart: true }})"
+    )
+    assert load_page.eval("typed").splitlines()[1] == typed
+
+
+def test_the_four_files_of_a_zipcode_disk_are_one_disk(load_page):
+    load_page.eval(
+        """const part = (n, sector) => file(`${n}!demo`, n === 1
+            ? [0xFE, 0x03, 0x30, 0x30, 0x40 | sector[0], sector[1], 0, 0, 0, 0]
+            : [0x00, 0x04, 0x40 | sector[0], sector[1], 0, 0, 0, 0]);
+        const parts = [part(1, [1, 0]), part(2, [9, 0]), part(3, [18, 0]), part(4, [26, 0])];
+        load.insertFiles(parts)"""
+    )
+    assert eval_json(load_page, "stored.map(item => [item.name, item.kind])") == [
+        ["demo.d64", "d64"]
+    ]
+
+    load_page.eval("load.insertFiles([parts[0], parts[1], parts[3]])")
+    assert load_page.eval("stored.length") == 1
+    assert "3!demo is missing" in load_page.eval("status.textContent")
+
+
+def test_a_tape_goes_in_the_deck_and_leaves_the_drive_alone(load_page):
+    load_page.eval(
+        """load.insertFiles([diskFile('one.d64')]);
+        const tape = file('game.tap', [...'C64-TAPE-RAW'].map(c => c.charCodeAt(0))
+            .concat([1, 0, 0, 0, 2, 0, 0, 0, 0x30, 0x42]));
+        load.insertFiles([tape])"""
+    )
+    assert eval_json(load_page, "Array.from(deck.tape.pulses)") == [0x180, 0x210]
+    assert load_page.eval("drive.image.kind") == "d64"
+    assert "game.tap is in the cassette deck" in load_page.eval("status.textContent")
 
 
 def test_unusable_files_do_not_stop_the_rest_of_a_drop(load_page):

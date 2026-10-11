@@ -14,6 +14,7 @@
 
 import { C64Emulator } from '../emulator/emulator.js';
 import { VirtualDrive } from '../emulator/virtual-drive.js';
+import { Datasette } from '../emulator/datasette.js';
 import { ExampleLibrary } from '../examples.js';
 import { attachScreenTools } from './screen-tools.js';
 import { attachInputControls } from './input-controls.js';
@@ -42,6 +43,8 @@ window.emulator = emulator;
 // LOAD"$",8 whatever the mode. LOAD mode puts disks in it.
 const drive = new VirtualDrive();
 drive.attach(emulator.machine);
+const deck = new Datasette();
+deck.attach(emulator.machine);
 
 const muteButton = $('muteBtn');
 emulator.bindMuteButton(muteButton, status);
@@ -257,6 +260,7 @@ const factories = {
         return createLoadMode({
             ...shared,
             drive,
+            deck,
             shelf: new MediaShelf(),
             root,
             $,

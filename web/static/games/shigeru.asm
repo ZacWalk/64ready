@@ -420,7 +420,7 @@ irq_mid:
         STA $0314
         LDA #>irq_ground
         STA $0315
-        LDA #218            ; exact top scanline of row 21 (the trail surface)
+        LDA #218            ; last scanline of row 20, just above the trail surface
         STA VIC+$12
         JMP $EA81
 im_to_bottom:
@@ -433,7 +433,7 @@ im_to_bottom:
         JMP $EA81
 
 irq_ground:
-        CLD                 ; store colours FIRST so they land before cycle 36!
+        CLD                 ; store colours FIRST, before the trail surface starts
         LDA #BLACK          ; deep pit chasms & crisp soil shadow
         STA VIC+$21
         LDA #BROWN          ; sculpted earth beneath mossy green grass
@@ -789,12 +789,12 @@ pg_next_level:
         STA level
         JMP pg_level
 pg_over:
+        JSR show_status     ; no lives left (drawn while the trail is still up)
         LDA #0
         STA SPR_ON
         STA ground_split
         JSR silence_music
         JSR clear_field
-        JSR show_status
         LDA #<over_text
         LDX #>over_text
         JSR print
@@ -901,7 +901,7 @@ sl_map:
         JSR wait_frames
         JMP silence_music
 
-; Decode the 4 strips of 32x10 ASCII trail text into LEVEL_MAP ($4000).
+; Decode the 4 strips of 32x10 ASCII trail text into LEVEL_MAP ($5000).
 decode_map:
         LDA #0
         STA check_col
@@ -1078,6 +1078,16 @@ rs_spawns:
         STA SPAWN_USED,X
         DEX
         BPL rs_spawns
+        LDA time_lo         ; out of time: the next try gets a full clock
+        ORA time_hi
+        BNE rs_clock
+        LDA #<STAGE_TIME
+        STA time_lo
+        LDA #>STAGE_TIME
+        STA time_hi
+        LDA #50
+        STA second
+rs_clock:
         JSR update_sprites
         LDA start_col
         LDX checkpoint
@@ -1522,7 +1532,7 @@ ur_loop:
         SEC
         SBC #1
         JSR mul16_a
-        ; Screen X relative to cam_x: visible if -32..320 (we check 0..312 + 24)
+        ; Screen X relative to cam_x: visible if -24..327
         LDA tmp
         SEC
         SBC cam_x
@@ -1530,7 +1540,14 @@ ur_loop:
         LDA tmp2
         SBC cam_x+1
         STA t_x+1
-        BMI ur_next         ; off left edge
+        BPL ur_left_ok
+        CMP #$FF            ; partly off the left edge: X down to -24 still shows
+        BNE ur_next
+        LDA t_x
+        CMP #256-24
+        BCS ur_visible
+        BCC ur_next
+ur_left_ok:
         BNE ur_hi_chk
         JMP ur_visible
 ur_hi_chk:
@@ -1889,6 +1906,11 @@ try_grab_rope:
         BEQ tgr_no
         LDA rope_cd
         BNE tgr_no
+        LDA rope_world_lo   ; a rope leaving the screen is out of reach
+        CMP cam_x
+        LDA rope_world_hi
+        SBC cam_x+1
+        BCC tgr_no
         ; Horizontal distance |(px + 12) - rope_tip_x| < 18
         LDA px
         CLC
@@ -2118,9 +2140,7 @@ got_relic:
         CLD
         LDA relics
         AND #$1F            ; every 20 relics ($20, $40...) grants a bonus life!
-        BNE gr_norm
-        LDA relics
-        BEQ gr_norm
+        BNE gr_norm         ; (the 100th wraps to $00, and counts too)
         LDA lives
         CMP #9
         BCS gr_norm
@@ -2445,7 +2465,7 @@ co_loop:
         CMP #OBS_KAPPA
         BEQ co_kappa
         ; Rolling log / Oni-spider vertical overlap (forgiving inner box)
-        ; Hero feet (py+38) >= obs_y+6 AND hero knees/torso (py+12) <= obs_y+18
+        ; Hero feet (py+HERO_FEET-2) >= obs_y+6 AND torso (py+12) < obs_y+18
         LDA OBS_Y,X
         CLC
         ADC #6
@@ -3445,7 +3465,7 @@ voice_regs:     BYTE 0, 7, 14
 obs_bits:       BYTE %00000100, %00001000, %00010000, %00100000
 run_poses:      BYTE POSE_RUN1, POSE_RUN2, POSE_RUN3, POSE_RUN2
 
-; Symmetric 16-step cosine pendulum table mapping rope_tick/4 -> angle (0..6)
+; 16-step pendulum table mapping rope_tick/4 -> angle (0..6)
 rope_frame_tab: BYTE 3, 4, 5, 6, 6, 5, 4, 3, 2, 1, 0, 0, 1, 2, 3, 3
 
 ; Scratch & stage runtime bytes
@@ -3458,7 +3478,7 @@ rope_world_lo:  BYTE 0
 rope_world_hi:  BYTE 0
 hud_stage_buf:  TEXT "                "
 
-; Addresses of the 10 rows of LEVEL_MAP ($4000 + row * 128)
+; Addresses of the 10 rows of LEVEL_MAP ($5000 + row * 128)
 map_row_lo:     BYTE <LEVEL_MAP, <(LEVEL_MAP+128), <(LEVEL_MAP+256), <(LEVEL_MAP+384)
                 BYTE <(LEVEL_MAP+512), <(LEVEL_MAP+640), <(LEVEL_MAP+768), <(LEVEL_MAP+896)
                 BYTE <(LEVEL_MAP+1024), <(LEVEL_MAP+1152)
@@ -3644,7 +3664,7 @@ note_hi:
 ; Seven right-facing poses stored at SPRITE_DATA ($2C00, pointers 176-189).
 ; Each pose is two stacked sprites: top (head, gi, black belt) + bottom
 ; (legs, bare feet, ground shadow). MIRROR_HERO mirrors them on demand
-; into HERO_LEFT_BUF ($2F80, pointers 190-191) whenever Shigeru faces left.
+; into HERO_L_BUF ($2F80, pointers 190-191) whenever Shigeru faces left.
         ORG SPRITE_DATA+0*64   ; 176: stand (top)
         BYTE %00000000,%00000000,%00000000
         BYTE %00000000,%00000000,%00000000
@@ -4472,7 +4492,7 @@ level_2:
         TEXT "                      |         "
         TEXT "    $ $ $      $ S$   |         "
         TEXT "             RRRRRRRR |         "
-        TEXT "           L    F     | O      S"
+        TEXT "           L    F     |   O    S"
         TEXT "##~~K~K~K~#################___##"
         TEXT "==~~~~~~~~=================___=="
         ; columns 96-127
@@ -4509,7 +4529,7 @@ level_3:
         TEXT "    |     $                  |  "
         TEXT " $ $|     S     $      $     |  "
         TEXT "    |   RRRRRR      RRRRRR   |  "
-        TEXT "    |      F       O  SFL  XO|  "
+        TEXT "    |      F       O  SFL  X | O"
         TEXT "~K~K~~#########___##############"
         TEXT "~~~~~~=========___=============="
         ; columns 64-95
@@ -4520,7 +4540,7 @@ level_3:
         TEXT "                        |       "
         TEXT "   $       $      $     |     $ "
         TEXT "                        |       "
-        TEXT "        O             LS| O     "
+        TEXT "        O             L | O     "
         TEXT "~~~~~~~###___##~~~~~~#######~~K~"
         TEXT "~~~~~~~===___==~~~~~~=======~~~~"
         ; columns 96-127
