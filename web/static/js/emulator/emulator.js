@@ -8,7 +8,7 @@
 // Provides:
 // - Canvas rendering with VIC-II character and sprite display
 // - Web Audio API output for SID sound
-// - Keyboard input handling
+// - Keyboard and gamepad input handling
 // - Session persistence (snapshot/restore)
 //
 // Browser Usage (index.html):
@@ -28,6 +28,8 @@
 import { C64Machine } from './machine.js';
 import { ChipModel, SamplingMethod } from './sid.js';
 import { VICIIRenderer } from './vic-ii.js';
+import { HidGamepadInput } from './gamepad-hid.js';
+import { readGamepadMapping } from './gamepad-mapping.js';
 
 // Ring buffer between the emulation loop and the Web Audio callback. Both run
 // on the main thread, but at unrelated rates (50Hz frames vs 2048-sample
@@ -59,6 +61,7 @@ const TURBO_MAX_FRAMES = 40;
 
 // The KERNAL keyboard buffer at $0277 holds this many keys ($C6 counts them).
 const KEYBOARD_BUFFER_SIZE = 10;
+const MOUSE_FRAME_DELTA = 24;
 
 // ============================================================================
 // KEYBOARD MATRIX MAPPING
@@ -217,12 +220,35 @@ export class C64Emulator {
         // rather than running their own timers.
         this.frameListeners = new Set();
         this.stateListeners = new Set();
+        this.inputListeners = new Set();
 
         // Joystick emulation state
-        // When activeJoystick is 1 or 2, arrow keys control that joystick
+        // When activeJoystick is 1 or 2, arrow keys and the gamepad use that port
         // When 0, arrow keys work as normal cursor keys
         this.activeJoystick = 0;
         this.joystickState = { up: false, down: false, left: false, right: false, fire: false };
+        // Keyboard and controller holds are independent: releasing either must
+        // not lift a button the other still holds.
+        this.gamepadState = new Set();
+        this.gamepadEnabled = false;
+        this.gamepadAutoCapture = options.gamepadAutoCapture !== false;
+        this.gamepadConnection = 'off';
+        this.gamepadStatus = 'Gamepad capture is off.';
+        this.gamepadName = '';
+        this.gamepadDiscoveryStarted = false;
+        this.gamepadDevice = null;
+        this.gamepadAvailable = true;
+        this.gamepadUnmapped = false;
+        this.gamepadHidInput = null;
+        this.gamepadMapper = null;
+        this.gamepadMappingError = '';
+        this.gamepadTransport = null;
+        this.gamepadReady = false;
+        this.mouseEnabled = false;
+        this.mouseButtons = new Set();
+        this.mouseDeltaX = 0;
+        this.mouseDeltaY = 0;
+        this.inputStateKey = JSON.stringify(this.getInputState());
 
         // True while the user is physically holding a PC Shift key.
         this.physicalShift = false;
@@ -257,7 +283,7 @@ export class C64Emulator {
     reset({ keepCartridge = false } = {}) {
         this.fastBoot = false;
         this.cancelTyping();
-        this.releaseAllKeys();
+        this.releaseAllInput();
         this.beginBasicBoot(keepCartridge
             ? new Error('Reset the C64 before loading a BASIC program with a cartridge mounted.')
             : null);
@@ -328,6 +354,7 @@ export class C64Emulator {
         if (this.running) return;
 
         this.running = true;
+        this.updateInputState();
         const generation = ++this.runGeneration;
 
         // Initialize audio if enabled
@@ -459,7 +486,7 @@ export class C64Emulator {
             this.animationId = null;
         }
         this.cancelTyping();
-        this.releaseAllKeys();
+        this.releaseAllInput();
         for (const waiter of this.bootWaiters.splice(0)) {
             waiter.reject(new Error('Emulation stopped before BASIC was ready.'));
         }
@@ -496,6 +523,9 @@ export class C64Emulator {
     //
     pause() {
         this.paused = true;
+        this.setGamepadButtons(new Set());
+        this.releaseMouse();
+        this.updateInputState();
         this.notifyStateChange();
     }
 
@@ -504,6 +534,7 @@ export class C64Emulator {
     //
     resume() {
         this.paused = false;
+        this.updateInputState();
         this.notifyStateChange();
     }
 
@@ -539,6 +570,46 @@ export class C64Emulator {
     onStateChange(listener) {
         this.stateListeners.add(listener);
         return () => this.stateListeners.delete(listener);
+    }
+
+    // Input observers receive changes only; getInputState() supplies the initial state.
+    onInputChange(listener) {
+        this.inputListeners.add(listener);
+        return () => this.inputListeners.delete(listener);
+    }
+
+    getInputState() {
+        const captured = this.mouseEnabled && this.inputCaptured();
+        let status = '1351 mouse input is off.';
+        if (this.mouseEnabled) {
+            if (this.paused) status = '1351 mouse on port 1. Resume the C64 to use it.';
+            else if (!this.running) status = '1351 mouse on port 1. Start the C64 to use it.';
+            else if (!captured) status = '1351 mouse on port 1. Click the C64 screen to use it.';
+            else status = '1351 mouse active on port 1. Move and use the left or right button.';
+        }
+        return {
+            gamepad: { enabled: this.gamepadEnabled, autoCapture: this.gamepadAutoCapture, connection: this.gamepadConnection,
+                status: this.gamepadStatus, name: this.gamepadName,
+                hidAvailable: typeof navigator !== 'undefined' && typeof navigator.hid?.requestDevice === 'function',
+                hidConnected: Boolean(this.gamepadHidInput?.connected),
+                transport: this.gamepadTransport, ready: this.gamepadReady,
+                mapping: this.gamepadMapper ? 'custom' : 'default',
+                error: this.gamepadMappingError || (this.gamepadTransport === 'hid' ? this.gamepadHidInput.error || '' : '') },
+            mouse: { enabled: this.mouseEnabled, captured, status }
+        };
+    }
+
+    notifyInputChange() {
+        const state = this.getInputState();
+        const key = JSON.stringify(state);
+        if (key === this.inputStateKey) return;
+        this.inputStateKey = key;
+        for (const listener of this.inputListeners) listener(state);
+    }
+
+    inputCaptured() {
+        return Boolean(this.keyboardEnabled && this.running && !this.paused &&
+            !document.hidden && document.activeElement === this.canvas && document.hasFocus());
     }
 
     notifyStateChange() {
@@ -600,6 +671,8 @@ export class C64Emulator {
 
     loop() {
         if (!this.running) return;
+
+        this.pollGamepad();
 
         const now = performance.now();
         let dt = now - this.lastTime;
@@ -676,6 +749,7 @@ export class C64Emulator {
     // @private
     //
     runOneFrame() {
+        this.flushMouseMovement();
         if (this.audioEnabled && this.audioProcessor) {
             this.machine.runFrame(this.frameSamples);
             this.pushFrameAudio();
@@ -695,8 +769,29 @@ export class C64Emulator {
         this.keyboardEnabled = true;
         document.addEventListener('keydown', event => this.handleKeyPress(event));
         document.addEventListener('keyup', event => this.handleKeyRelease(event));
-        this.canvas.addEventListener('blur', () => this.releaseAllKeys());
-        window.addEventListener('blur', () => this.releaseAllKeys());
+        this.canvas.addEventListener('blur', () => this.releaseAllInput());
+        window.addEventListener('blur', () => this.releaseAllInput());
+        this.canvas.addEventListener('focus', () => this.pollGamepad());
+        window.addEventListener('focus', () => this.pollGamepad());
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) this.releaseAllInput();
+            else this.pollGamepad();
+        });
+        this.canvas.addEventListener('pointermove', event => this.handleMouseMove(event));
+        this.canvas.addEventListener('pointerdown', event => this.handleMousePress(event));
+        window.addEventListener('pointerup', event => this.handleMouseRelease(event), true);
+        window.addEventListener('pointermove', event => {
+            if (event.pointerType === 'mouse' && typeof event.buttons === 'number') {
+                this.releaseMissingMouseButtons(event.buttons);
+            }
+        }, true);
+        window.addEventListener('pointercancel', event => {
+            if (event.pointerType === 'mouse') this.releaseMouse();
+        }, true);
+        this.canvas.addEventListener('contextmenu', event => {
+            if (this.mouseEnabled && this.inputCaptured()) event.preventDefault();
+        });
+        this.updateInputState();
     }
 
     handleKeyPress(e) {
@@ -818,6 +913,7 @@ export class C64Emulator {
         this.heldShiftKeys.clear();
         this.heldJoystickKeys.clear();
         this.pendingJoystickReleases.length = 0;
+        this.gamepadState.clear();
         this.pendingReleases.length = 0;
         this.physicalShift = false;
         if (this.activeJoystick > 0) {
@@ -844,8 +940,254 @@ export class C64Emulator {
         }
         if (button) {
             this.joystickState[button] = pressed;
-            this.machine.setJoystickButton(this.activeJoystick, button, pressed);
+            this.syncJoystickButton(button);
         }
+    }
+
+    syncJoystickButton(button) {
+        if (this.activeJoystick > 0) {
+            this.machine.setJoystickButton(this.activeJoystick, button,
+                this.joystickState[button] || this.gamepadState.has(button));
+        }
+    }
+
+    setGamepadButtons(buttons) {
+        const changed = new Set([...this.gamepadState, ...buttons]);
+        const previous = this.gamepadState;
+        this.gamepadState = buttons;
+        for (const button of changed) {
+            if (previous.has(button) !== buttons.has(button)) this.syncJoystickButton(button);
+        }
+    }
+
+    startGamepadDiscovery() {
+        if (!this.gamepadDiscoveryStarted) {
+            this.gamepadDiscoveryStarted = true;
+            window.addEventListener('gamepadconnected', () => this.pollGamepad());
+            window.addEventListener('gamepaddisconnected', () => this.pollGamepad());
+        }
+        this.pollGamepad();
+    }
+
+    setGamepadAutoCapture(enabled) {
+        this.gamepadAutoCapture = Boolean(enabled);
+        this.pollGamepad();
+    }
+
+    setGamepadEnabled(enabled) {
+        enabled = Boolean(enabled);
+        if (enabled && !this.activeJoystick) this.setActiveJoystick(2);
+        this.gamepadAutoCapture = false;
+        this.gamepadEnabled = enabled;
+        if (enabled) this.startGamepadDiscovery();
+        else this.pollGamepad();
+    }
+
+    setGamepadMapper(mapper = null) {
+        if (mapper !== null && typeof mapper !== 'function') {
+            throw new TypeError('A gamepad mapper must be a function or null.');
+        }
+        this.gamepadMapper = mapper;
+        this.pollGamepad();
+    }
+
+    async connectGamepadHid(options) {
+        this.startGamepadDiscovery();
+        if (!this.gamepadHidInput) {
+            this.gamepadHidInput = new HidGamepadInput(() => this.pollGamepad());
+        }
+        try {
+            return await this.gamepadHidInput.connect(options);
+        } finally {
+            this.pollGamepad();
+        }
+    }
+
+    async disconnectGamepadHid() {
+        if (!this.gamepadHidInput) return;
+        try {
+            await this.gamepadHidInput.disconnect();
+        } finally {
+            this.pollGamepad();
+        }
+    }
+
+    // Observe connection after the first opt-in, independently of capture.
+    // Poll once per display update, including while paused.
+    pollGamepad() {
+        let pads = [];
+        let available = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function';
+        if (this.gamepadDiscoveryStarted && available) {
+            try {
+                pads = Array.from(navigator.getGamepads());
+            } catch {
+                available = false;
+            }
+        }
+        const connected = pads.find(candidate => candidate?.connected);
+        const hidConnected = Boolean(this.gamepadHidInput?.connected);
+        let pad = null, transport = null, buttons = null;
+        this.gamepadMappingError = '';
+        try {
+            for (const candidate of pads) {
+                if (!candidate?.connected) continue;
+                buttons = readGamepadMapping(candidate, 'gamepad', this.gamepadMapper);
+                if (buttons !== null) { pad = candidate; transport = 'gamepad'; break; }
+            }
+            if (!pad && hidConnected) {
+                const candidate = this.gamepadHidInput.gamepad;
+                buttons = readGamepadMapping(candidate, 'hid', this.gamepadMapper);
+                if (buttons !== null) { pad = candidate; transport = 'hid'; }
+            }
+        } catch (error) {
+            this.gamepadMappingError = `Controller mapping failed: ${error?.message ?? String(error)}`;
+        }
+        this.gamepadDevice = pad;
+        this.gamepadTransport = transport;
+        this.gamepadReady = Boolean(pad && (transport === 'gamepad' || this.gamepadHidInput.ready));
+        this.gamepadAvailable = available;
+        this.gamepadName = (pad ?? connected ?? this.gamepadHidInput?.gamepad)?.id ?? '';
+        if (pad && this.gamepadAutoCapture && !this.gamepadEnabled) {
+            this.gamepadEnabled = true;
+            if (!this.activeJoystick) this.setActiveJoystick(2);
+        }
+        const captured = this.gamepadEnabled && this.gamepadReady && this.inputCaptured() && this.activeJoystick > 0;
+        this.setGamepadButtons(captured ? buttons : new Set());
+        if (!this.inputCaptured()) this.releaseMouse();
+        this.gamepadUnmapped = Boolean(connected || hidConnected) && !pad;
+        this.updateInputState();
+    }
+
+    updateInputState() {
+        let connection, message;
+        if (!this.gamepadDiscoveryStarted) {
+            connection = 'off';
+            message = 'Gamepad capture is off.';
+        } else if (this.gamepadMappingError) {
+            connection = 'unsupported';
+            message = this.gamepadMappingError;
+        } else if (!this.gamepadAvailable && !this.gamepadDevice && !this.gamepadUnmapped) {
+            connection = 'unavailable';
+            message = 'Gamepad controls are unavailable in this browser.';
+        } else if (!this.gamepadDevice) {
+            connection = this.gamepadUnmapped ? 'unsupported' : 'waiting';
+            message = this.gamepadUnmapped
+                ? this.gamepadMapper ? 'No controller matches the custom input mapping.' : 'This controller has no standard mapping. Set a custom mapping or use a standard gamepad.'
+                : 'Waiting for a controller. Press a button so this browser can detect it.';
+        } else {
+            connection = this.gamepadEnabled && this.gamepadReady && this.inputCaptured() && this.activeJoystick ? 'active' : 'connected';
+            if (!this.gamepadReady) {
+                message = this.gamepadHidInput?.error || 'Controller connection open. Waiting for controller input.';
+                if (!this.gamepadEnabled) message += ' Capture is off.';
+            } else if (!this.gamepadEnabled) message = 'Controller connected. Capture is off.';
+            else if (!this.activeJoystick) message = 'Gamepad connected. Joystick mode is off.';
+            else if (this.paused) message = 'Gamepad connected. Resume to play.';
+            else if (!this.running) message = 'Gamepad connected. Start the C64 to play.';
+            else if (!this.inputCaptured()) message = 'Gamepad connected. Click the C64 screen to play.';
+            else {
+                const controls = this.gamepadMapper ? 'Your custom controller bindings are active.' : this.gamepadTransport === 'hid'
+                    ? 'D-pad or stick moves; the first four buttons fire.'
+                    : 'D-pad or left stick moves; any face button fires.';
+                message = `Gamepad active on joystick ${this.activeJoystick}. ${controls}`;
+            }
+        }
+        this.gamepadConnection = connection;
+        this.gamepadStatus = message;
+        this.notifyInputChange();
+    }
+
+    setMouseEnabled(enabled) {
+        enabled = Boolean(enabled);
+        if (enabled !== this.mouseEnabled) {
+            this.releaseMouse();
+            this.mouseEnabled = enabled;
+            this.machine.setMouseEnabled(enabled);
+        }
+        this.updateInputState();
+    }
+
+    releaseMouse() {
+        this.mouseDeltaX = this.mouseDeltaY = 0;
+        for (const button of this.mouseButtons) this.machine.setMouseButton(button, false);
+        this.mouseButtons.clear();
+    }
+
+    releaseAllInput() {
+        this.releaseAllKeys();
+        this.releaseMouse();
+        this.updateInputState();
+    }
+
+    handleMouseMove(event) {
+        if (event.pointerType !== 'mouse' || !this.mouseEnabled || !this.inputCaptured()) return;
+        const rect = this.canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const dx = event.movementX * 384 / rect.width;
+        const dy = event.movementY * 272 / rect.height;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+        this.mouseDeltaX += dx;
+        this.mouseDeltaY += dy;
+        // A second mouse button in a chord changes buttons through pointermove,
+        // rather than delivering another pointerdown.
+        if (typeof event.buttons === 'number') {
+            this.setMouseButton('left', Boolean(event.buttons & 1));
+            this.setMouseButton('right', Boolean(event.buttons & 2));
+        }
+    }
+
+    setMouseButton(button, pressed) {
+        if (this.mouseButtons.has(button) === pressed) return;
+        if (pressed) this.mouseButtons.add(button);
+        else this.mouseButtons.delete(button);
+        this.machine.setMouseButton(button, pressed);
+    }
+
+    handleMousePress(event) {
+        if (event.pointerType !== 'mouse' || !this.mouseEnabled || !this.inputCaptured()) return;
+        const button = event.button === 0 ? 'left' : event.button === 2 ? 'right' : null;
+        if (!button) return;
+        this.setMouseButton(button, true);
+        event.preventDefault();
+    }
+
+    releaseMissingMouseButtons(buttons) {
+        let released = false;
+        for (const button of this.mouseButtons) {
+            const mask = button === 'left' ? 1 : 2;
+            if (!(buttons & mask)) {
+                this.setMouseButton(button, false);
+                released = true;
+            }
+        }
+        return released;
+    }
+
+    handleMouseRelease(event) {
+        if (event.pointerType !== 'mouse') return;
+        // The final button can have been pressed outside the canvas. Its up
+        // still proves that every button captured earlier is now released.
+        if (event.buttons === 0) {
+            if (this.releaseMissingMouseButtons(0)) event.preventDefault();
+            return;
+        }
+        const button = event.button === 0 ? 'left' : event.button === 2 ? 'right' : null;
+        if (!this.mouseButtons.has(button)) return;
+        this.setMouseButton(button, false);
+        event.preventDefault();
+    }
+
+    flushMouseMovement() {
+        if (!this.mouseEnabled || !this.inputCaptured()) {
+            this.releaseMouse();
+            return;
+        }
+        // Bound a burst between emulated frames to keep six-bit deltas unambiguous.
+        // Keep subpixel motion, but never replay a large stale movement later.
+        const dx = Math.max(-MOUSE_FRAME_DELTA, Math.min(MOUSE_FRAME_DELTA, Math.trunc(this.mouseDeltaX)));
+        const dy = Math.max(-MOUSE_FRAME_DELTA, Math.min(MOUSE_FRAME_DELTA, Math.trunc(this.mouseDeltaY)));
+        this.mouseDeltaX %= 1;
+        this.mouseDeltaY %= 1;
+        if (dx || dy) this.machine.moveMouse(dx, dy);
     }
 
     updateJoystickKey(key) {
@@ -859,8 +1201,10 @@ export class C64Emulator {
     // @param {number} port - Joystick port (1 or 2), or 0 to disable
     //
     setActiveJoystick(port) {
+        if (port === this.activeJoystick) return;
         this.releaseAllKeys();
         this.activeJoystick = port;
+        this.updateInputState();
     }
 
     //
