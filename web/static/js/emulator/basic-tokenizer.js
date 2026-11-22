@@ -685,6 +685,7 @@ export const TokenType = {
     FUNCTION: 'function',
     LINENUMBER: 'linenumber',
     PUNCTUATION: 'punctuation',
+    REGISTER: 'register',
     CONTROL: 'control',
     ERROR: 'error',
     DEFAULT: 'default',
@@ -1086,8 +1087,7 @@ function highlightAsmLine(line, lineNum) {
             continue;
         }
 
-        // Registers and special chars
-        if ('#,()XYxy'.includes(ch)) {
+        if ('#,()'.includes(ch)) {
             tokens.push({ text: ch, type: TokenType.PUNCTUATION, line: lineNum });
             i++;
             continue;
@@ -1095,12 +1095,15 @@ function highlightAsmLine(line, lineNum) {
 
         // Labels/identifiers
         if (/[A-Za-z_]/.test(ch)) {
+            const start = i;
             let id = '';
             while (i < codePart.length && /[A-Za-z0-9_]/.test(codePart[i])) {
                 id += codePart[i];
                 i++;
             }
-            tokens.push({ text: id, type: TokenType.VARIABLE, line: lineNum });
+            // An index register follows a comma; xPos or a label named X is still a symbol.
+            const indexRegister = /^[xy]$/i.test(id) && /,\s*$/.test(codePart.slice(0, start));
+            tokens.push({ text: id, type: indexRegister ? TokenType.REGISTER : TokenType.VARIABLE, line: lineNum });
             continue;
         }
 

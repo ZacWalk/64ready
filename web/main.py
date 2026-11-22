@@ -55,7 +55,7 @@ def _security_headers(response):
 # this, and any request hitting a different host (e.g. the default
 # *.appspot.com URL) is 301-redirected here so search engines only see one
 # domain.
-CANONICAL_HOST = os.environ.get("CANONICAL_HOST", "turbo8bit.com")
+CANONICAL_HOST = os.environ.get("CANONICAL_HOST", "64ready.com")
 CANONICAL_SCHEME = os.environ.get("CANONICAL_SCHEME", "https")
 CANONICAL_ORIGIN = f"{CANONICAL_SCHEME}://{CANONICAL_HOST}"
 
@@ -74,7 +74,7 @@ def _redirect_to_canonical_host():
     # request.full_path always appends '?' even with no query; trim it.
     if target.endswith("?"):
         target = target[:-1]
-    return redirect(target, code=301)
+    return redirect(target, code=301 if request.method in {"GET", "HEAD"} else 308)
 
 
 def canonical_url_for(endpoint, **values):
@@ -96,6 +96,7 @@ def inject_canonical():
         "canonical_url_for": canonical_url_for,
         "canonical_static_url": canonical_static_url,
         "CURRENT_YEAR": date.today().year,
+        "ASSET_VERSION": os.environ.get("GAE_VERSION", "dev"),
     }
 
 
@@ -311,13 +312,11 @@ def robots_txt():
 @app.route("/sitemap.xml")
 def sitemap_xml():
     """Serve a sitemap.xml listing all public pages."""
-    today = date.today().isoformat()
     urls = []
     for page in SITE_PAGES:
         urls.append(
             {
                 "loc": canonical_url_for(page.endpoint),
-                "lastmod": today,
                 "changefreq": page.changefreq,
                 "priority": page.priority,
             }

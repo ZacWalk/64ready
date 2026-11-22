@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}SID Sound Chip - Turbo8bit{% endblock %}
+{% block title %}Online SID Player &amp; C64 Sound Chip Explorer | 64Ready{% endblock %}
 {% block description %}Play classic SID tunes in the browser and explore the MOS 6581/8580 sound chip. Voice, envelope, and filter visualization with a built-in SID music player.{% endblock %}
+{% block heading %}Commodore 64 SID Sound Chip Player{% endblock %}
 
 {% block extra_head %}
 <script type="module" src="/static/js/emulator/sid-player.js"></script>
@@ -146,6 +147,8 @@
                         <button class="sid-btn active" data-url="/static/sid/Last_Ninja.sid">Last Ninja</button>
                         <button class="sid-btn" data-url="/static/sid/Great_Giana_Sisters.sid">Giana Sisters</button>
                         <button class="sid-btn" data-url="/static/sid/Cybernoid.sid">Cybernoid</button>
+                        <button class="sid-btn" data-url="/static/sid/Enjoy_the_silence.sid">Enjoy the Silence</button>
+                        <button class="sid-btn" data-url="/static/sid/Cant_stop.sid">Can't Stop</button>
                     </div>
                 </div>
 
@@ -185,16 +188,17 @@
 </div>
 
 <!-- Information Section Below -->
-<div class="info-section-below sid-info">
-    <div class="sid-intro-row">
+<section class="info-section-below sid-info" aria-labelledby="sid-guide">
+    <header class="guide-heading sid-intro-row" data-reading="head">
         <div class="sid-intro-text">
-            <h2>THE SID CHIP</h2>
-            <p>The legendary MOS 6581/8580 Sound Interface Device - essentially a professional synthesizer on a single chip. Designed by Bob Yannes, who later founded Ensoniq.</p>
+            <h2 id="sid-guide">The SID chip</h2>
+            <p>The MOS 6581 and 8580 Sound Interface Devices are synthesizers on a single chip.
+                Bob Yannes designed the original SID and later founded Ensoniq.</p>
         </div>
         <div id="sid-3d-container-mini"></div>
-    </div>
-    <div class="info-columns">
-        <div class="info-column">
+    </header>
+    <div class="info-columns" data-reading="grid">
+        <div class="info-column" data-reading="panel">
             <h3>Three-Voice Architecture</h3>
             <p>Each voice has its own oscillator, waveform selector, ADSR envelope, and can produce:</p>
             <ul>
@@ -205,7 +209,7 @@
             </ul>
         </div>
         
-        <div class="info-column">
+        <div class="info-column" data-reading="panel">
             <h3>ADSR Envelope</h3>
             <p>Each voice has a dedicated envelope generator:</p>
             <ul>
@@ -216,7 +220,7 @@
             </ul>
         </div>
         
-        <div class="info-column">
+        <div class="info-column" data-reading="panel">
             <h3>Programmable Filter</h3>
             <p>Multi-mode resonant filter applicable to any voice combination:</p>
             <ul>
@@ -227,13 +231,13 @@
             </ul>
         </div>
         
-        <div class="info-column">
+        <div class="info-column" data-reading="panel">
             <h3>Chip Versions</h3>
             <p><strong>MOS 6581</strong> (1982-1986): Original chip, 12V, darker filter sound. Used in "breadbin" C64s.</p>
             <p><strong>MOS 8580</strong> (1986-1994): Revised design, 9V, cleaner filter. Used in C64C and C128.</p>
         </div>
     </div>
-</div>
+</section>
 
 <script>
 (function() {

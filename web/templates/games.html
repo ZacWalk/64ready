@@ -1,14 +1,17 @@
 {% extends "asm.html" %}
+{% from "_c64_screen.html" import lab_intro %}
 {#
     The Assembly Lab, set up for games: its own library of complete games,
     joystick 2 on the arrow keys, sound, and a fresh C64 for every run.
     The game cards come from static/games/index.json, passed in by main.py.
 #}
 
-{% block title %}C64 Games in 6502 Assembly - Turbo8bit{% endblock %}
+{% block title %}C64 Browser Games &amp; 6502 Source Code | 64Ready{% endblock %}
 {% block description %}Play five Commodore 64 games written in 6502 assembly in the style of 80s classics, then read the source, change it and play your own version.{% endblock %}
+{% block heading %}Commodore 64 Games in 6502 Assembly{% endblock %}
+{% block lab_intro_bar %}{{ lab_intro('Games lab', 'Choose a game in the editor, then Run. Use the arrow keys to move and Space to fire.', 'Game library', 'gamesHeading') }}{% endblock %}
 
-{% block lab_options %} data-library="{{ url_for('static', filename='games/index.json') }}"
+{% block lab_options %} data-library="{{ url_for('static', filename='games/index.json', v=ASSET_VERSION) }}"
     data-library-base="{{ url_for('static', filename='games/') }}"
     data-default-sample="{{ games[0].id }}" data-draft-key="turbo8bit.games.draft"
     data-joystick="2" data-reset-on-run data-sound-on-run{% endblock %}
@@ -22,19 +25,20 @@
 {% block library_label %}Game:{% endblock %}
 
 {% block lab_guide %}
-<section class="games-guide" aria-labelledby="gamesHeading">
-    <h2 id="gamesHeading">Five Games, Every Line of Code</h2>
-    <p class="games-intro">Each game is one assembly file, written for this page in the style of an 80s
-        classic. Press <strong>Play</strong>, then read the source: the comments at the top of each file
-        explain how it works and what to change. Edit anything and press <strong>Run</strong> to play your
-        version.</p>
+<section class="info-section-below games-guide" aria-labelledby="gamesHeading">
+    <header class="guide-heading" data-reading="head">
+        <h2 id="gamesHeading">Five Games, Every Line of Code</h2>
+        <p>Each game is a single assembly file. Press <strong>Play</strong> to try one, then
+            read the comments at the top of its source. Edit a value and press <strong>Run</strong>
+            to play your version.</p>
+    </header>
 
-    <div class="game-cards">
+    <div class="info-columns" data-reading="grid">
         {% for game in games %}
-        <article class="game-card" data-sample="{{ game.id }}">
+        <article class="info-column game-card" data-reading="panel" data-sample="{{ game.id }}">
             <h3>{{ game.title }}</h3>
             <p class="game-style">In the style of {{ game.style }}</p>
-            <p>{{ game.summary }}</p>
+            <p>{{ game.summary | urlize }}</p>
             <p class="game-controls"><strong>Controls:</strong> {{ game.controls }}</p>
             <h4>How it works</h4>
             <ul>
@@ -53,20 +57,24 @@
         {% endfor %}
     </div>
 
-    <div class="games-tips">
-        <h3>Changing a game</h3>
-        <ul>
-            <li>Settings such as lives, speeds and colours are constants near the top of each file:
-                change a number and press <strong>Run</strong>.</li>
-            <li>Every run starts on a freshly reset C64, so nothing is left over from the last one.</li>
-            <li><strong>Pause</strong> above the screen, then <strong>Step</strong> to follow the game one
-                instruction at a time. The memory viewer shows its variables change: try
-                <strong>Zero page</strong>.</li>
-            <li>Labels are not case-sensitive: SCORE and score are the same name. A branch reaches
-                127 bytes; to go further, branch over a <code class="asm-code">JMP</code>.</li>
-            <li>The <strong>File</strong> menu saves your version, as source or as a <code>.prg</code> that
-                runs in other C64 emulators: <code>LOAD"GAME",8,1</code> then <code>SYS 2064</code>.</li>
-        </ul>
-    </div>
+    <section class="guide-chapter" aria-labelledby="changing-games">
+        <h3 id="changing-games">Changing a game</h3>
+        <div class="info-columns" data-reading="grid">
+            <section class="info-column" data-reading="panel">
+                <h4>Edit and test</h4>
+                <p>Lives, speeds and colours are constants near the top of each file. Change a number
+                    and press <strong>Run</strong>. Each run starts on a freshly reset C64.</p>
+                <p><strong>Pause</strong> above the screen, then <strong>Step</strong> through the code.
+                    In the memory viewer, try <strong>Zero page</strong> to watch variables change.</p>
+            </section>
+            <section class="info-column" data-reading="panel">
+                <h4>Assemble and save</h4>
+                <p>Labels are not case-sensitive: SCORE and score are the same name. A forward
+                    branch reaches 127 bytes; to go further, branch over a <code>JMP</code>.</p>
+                <p>Use <strong>File</strong> to save the source or export a <code>.prg</code>.
+                    In another C64 emulator, type <code>LOAD"GAME",8,1</code> then <code>SYS 2064</code>.</p>
+            </section>
+        </div>
+    </section>
 </section>
 {% endblock %}

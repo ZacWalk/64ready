@@ -228,6 +228,16 @@ class TestAssemblyHighlighting:
         ''')
         assert result is True, 'Comment should be highlighted'
 
+    def test_index_registers_do_not_split_labels_that_start_with_x_or_y(self, tokenizer_ctx):
+        assert tokenizer_ctx.eval("""
+            ['LDA xPosition,Y', 'STA yOffset, x'].every(line => {
+                const tokens = highlightAssembly(line);
+                return tokens.map(t => t.text).join('') === line &&
+                    tokens.some(t => t.type === 'variable' && ['xPosition', 'yOffset'].includes(t.text)) &&
+                    tokens.filter(t => t.type === 'register').length === 1;
+            }) && highlightAssembly('LDA X').some(t => t.type === 'variable' && t.text === 'X')
+        """)
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

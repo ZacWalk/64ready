@@ -1,11 +1,11 @@
-# Turbo 8bit CLI Tool
+# 64Ready CLI Tool
 # Usage: .\dd.ps1 <command> [options]
 #
 # Commands:
 #   deploy  - Deploy to Google App Engine
 #   run     - Run the local development server
 #   test    - Run all tests using pytest
-#   gen     - Generate the logo, favicons, social image and BASIC sample previews
+#   gen     - Generate the favicons, social image and BASIC sample previews
 
 param(
     [Parameter(Position=0)]
@@ -20,18 +20,18 @@ param(
     [switch]$Check
 )
 
-# Hard-pinned: this repo is the turbo8bit project. Never deploy
+# Hard-pinned: this site deploys to the c64ready project. Never deploy
 # anywhere else, even if `gcloud config set project ...` points at
 # another project on this machine. Intentionally not exposed as a
 # parameter so a stray `-Project foo` cannot ship to the wrong project.
-$TARGET_PROJECT = "turbo8bit"
+$TARGET_PROJECT = "c64ready"
 
 $ErrorActionPreference = "Stop"
 $ScriptRoot = $PSScriptRoot
 
 function Show-Help {
     Write-Host ""
-    Write-Host "Turbo 8bit CLI Tool" -ForegroundColor Cyan
+    Write-Host "64Ready CLI Tool" -ForegroundColor Cyan
     Write-Host "===================" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Usage: .\dd.ps1 <command> [options]" -ForegroundColor Yellow
@@ -40,7 +40,7 @@ function Show-Help {
     Write-Host "  deploy         - Deploy to Google App Engine"
     Write-Host "  run            - Run the local development server"
     Write-Host "  test           - Run all tests using pytest"
-    Write-Host "  gen            - Generate the logo, favicons, social image and BASIC sample previews"
+    Write-Host "  gen            - Generate the favicons, social image and BASIC sample previews"
     Write-Host "  crt            - Deploy CRT files to Cloud Storage"
     Write-Host "  format         - Format Python files with Black"
     Write-Host "  format -Check  - Report badly formatted files without changing them"
@@ -111,7 +111,7 @@ function Invoke-Format {
 
 function Invoke-Deploy {
     Write-Host "========================================" -ForegroundColor Cyan
-    Write-Host "  Deploying Turbo 8bit to App Engine" -ForegroundColor Cyan
+    Write-Host "  Deploying 64Ready to App Engine" -ForegroundColor Cyan
     Write-Host "========================================" -ForegroundColor Cyan
     Write-Host ""
 
@@ -244,7 +244,7 @@ function Invoke-Run {
     param([string]$OpenUrl = "http://localhost:8082")
 
     Write-Host "========================================" -ForegroundColor Cyan
-    Write-Host "  Starting Turbo 8bit Server" -ForegroundColor Cyan
+    Write-Host "  Starting 64Ready Server" -ForegroundColor Cyan
     Write-Host "========================================" -ForegroundColor Cyan
     Write-Host ""
 
@@ -293,6 +293,14 @@ function Invoke-Gen {
     $genFavicons = Join-Path $ScriptRoot "tools\gen_favicons.py"
     $genPreviews = Join-Path $ScriptRoot "tools\gen_sample_previews.py"
 
+    # Install the generator packages if any is missing: Pillow writes the
+    # images, resvg-py renders the logo and py_mini_racer runs the emulator.
+    & $VenvPython -c "import PIL, resvg_py, py_mini_racer" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Generator packages missing. Installing..." -ForegroundColor Yellow
+        & $VenvPython -m pip install pillow resvg-py py_mini_racer
+    }
+
     Write-Host "Running gen_favicons.py..." -ForegroundColor Yellow
     & $VenvPython $genFavicons
 
@@ -314,7 +322,7 @@ function Invoke-Gen {
 
 function Invoke-Test {
     Write-Host "========================================" -ForegroundColor Cyan
-    Write-Host "  Running Turbo 8bit Tests" -ForegroundColor Cyan
+    Write-Host "  Running 64Ready Tests" -ForegroundColor Cyan
     Write-Host "========================================" -ForegroundColor Cyan
     Write-Host ""
 

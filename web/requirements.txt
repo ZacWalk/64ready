@@ -7,3 +7,4 @@ requests==2.31.0
 # pytest==7.4.3
 # py_mini_racer==0.6.0
 # pillow (tools/gen_*.py and the sample preview tests)
+# resvg-py (tools/gen_favicons.py renders the logo with it)

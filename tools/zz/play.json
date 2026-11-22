@@ -1,0 +1,1 @@
+{"frames":120000,"perUpdate":true,"updates":90000,"inputs":[[100,{"fire":true}],[106,{}]],"poke":[[132,5]],"pokeFrom":200,"auto":{"from":300,"y":104,"x":50,"beam":100},"shotOnChange":[46,144],"shotDelay":150}

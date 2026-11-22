@@ -1,12 +1,20 @@
-# Turbo8bit
+# 64Ready
 
 Learn about the Commodore 64 by coding in BASIC and 6502 assembler. A C64
 emulator written from scratch in JavaScript, wrapped in a site that explains the
 machine it is emulating.
 
-Live at [turbo8bit.com](https://turbo8bit.com).
+Canonical site: [64ready.com](https://64ready.com).
 
-![turbo8bit.com](screenshot.png)
+![64ready.com](screenshot.png)
+
+The Google Cloud project is **64Ready**, ID `c64ready`. The local folder remains
+`turbo8bit`; the upstream is [ZacWalk/64ready](https://github.com/ZacWalk/64ready).
+Keep `turbo8bit.com` and both
+domains' `www` mappings/DNS active: legacy and `www` page URLs permanently
+redirect to the same path and query on `64ready.com`.
+The old `turbo8bit` Google project is retained for rollback and its CRT bucket;
+normal web deployments use `c64ready`.
 
 ## Pages
 
@@ -23,6 +31,13 @@ Live at [turbo8bit.com](https://turbo8bit.com).
 These seven come from `SITE_PAGES` in [web/main.py](web/main.py), which also drives
 the nav and `sitemap.xml`. `/robots.txt`, `/sitemap.xml` and `/auth/*` are served
 alongside them.
+
+The BASIC gallery also links directly to the Games page. The static-page sitemap
+omits modification dates rather than reporting every page as changed each day.
+Stylesheet, logo and Games library URLs carry the deployed version so cached
+assets cannot hide an update. Page titles describe each emulator or learning
+tool, and canonical URLs, social metadata and structured data use 64Ready
+consistently.
 
 ### Using the labs
 
@@ -50,6 +65,9 @@ alongside them.
   is listed back to text), saves the source or a runnable `.prg`, and copies a
   share link that carries the whole program in the URL fragment. Edits are kept
   as a draft in localStorage and restored on the next visit.
+  Draft keys stay compatible, but browser storage cannot cross domains: export
+  old-domain drafts using File or a share link before switching origins. Shared
+  program fragments are preserved by the legacy-domain redirects.
 - Dropping a BASIC `.prg` on the screen loads it like `LOAD` (setting the
   variable pointers past it) and types `RUN`; machine code is loaded and its
   `SYS` address shown.
@@ -99,7 +117,7 @@ PowerShell.
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r web\requirements.txt
-pip install pytest py_mini_racer pillow
+pip install pytest py_mini_racer pillow resvg-py
 
 .\dd.ps1 run     # http://localhost:8082
 ```
@@ -111,7 +129,7 @@ pip install pytest py_mini_racer pillow
 | `.\dd.ps1 run` | Local dev server on http://localhost:8082 |
 | `.\dd.ps1 test` | Run the test suite (pytest) |
 | `.\dd.ps1 format` | Format Python with Black (`-Check` reports instead of rewriting) |
-| `.\dd.ps1 gen` | Regenerate the header logo, favicons and social image from `raw-images/favicon.png`, and re-record the BASIC sample previews |
+| `.\dd.ps1 gen` | Regenerate the favicons and social image from the logo (`web/static/icons/logo.svg`), and re-record the BASIC sample previews |
 | `.\dd.ps1 crt` | Publish CRT cartridge files to Cloud Storage |
 | `.\dd.ps1 deploy` | Deploy to Google App Engine (`-NoPromote`, `-Version <ver>`) |
 | `.\dd.ps1 help` | Show all commands |
@@ -119,6 +137,11 @@ pip install pytest py_mini_racer pillow
 Sign-in and session cookies need secrets. Copy `web/secrets.example.yaml` to
 `web/secrets.yaml` and fill it in — the file is git-ignored, `app.yaml` pulls it
 in via `includes:`, and `deploy` refuses to run without it.
+
+Deployments are hard-pinned to `c64ready` in `europe-west1`. The optional CRT
+publisher still uses the existing `gs://turbo8bit-crt` bucket in the old
+`turbo8bit` project; it is not a dependency of the public web app. Retain that
+bucket until its contents and publishing URLs are deliberately migrated.
 
 ## Emulator architecture
 
@@ -192,10 +215,13 @@ listed in its `index.json` along with the text of the page's game cards. They
 share a shape, so reading one helps with the rest: code from `$0810`
 (`SYS 2064`), the ROM font copied to `$3800` with the game's own characters
 after it, a raster interrupt that paces a main loop at 50 frames a second, a
-table-driven sound effects player (Jumpin' Jo, Nova Strike and Dojo Duel keep
-it on voice 3 and play two-voice music on the others), and the settings to
-play with as constants at the top. The comments at the top of each file explain what to
-look for and what to try changing.
+table-driven sound effects player (Jumpin' Jo and Dojo Duel keep it on voice 3
+and play two-voice music on the others), and the settings to play with as
+constants at the top. The comments at the top of each file explain what to
+look for and what to try changing. ZZ is the exception: it is built from
+parts and the web game's art by [tools/zz](tools/zz/README.md), uses all 64K
+with the ROMs switched out, and plays turbo-sid music on an 8580 from a CIA
+timer.
 
 ## What the emulator covers
 
@@ -257,7 +283,7 @@ and cartridge code are all covered without a browser.
 Some cartridge tests skip unless the matching CRT dump is present locally — CRT
 files live in Cloud Storage rather than in the repo.
 
-Current baseline: **694 passed, 25 skipped, 0 failed** (719 collected), with no
+Current baseline: **710 passed, 25 skipped, 0 failed** (735 collected), with no
 unchecked boolean-return test warnings.
 
 The suite also covers browser-wrapper audio/input/lifecycle behavior using

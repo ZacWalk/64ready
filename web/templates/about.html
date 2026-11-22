@@ -1,38 +1,44 @@
 {% extends "base.html" %}
 
-{% block title %}About - Turbo8bit{% endblock %}
-{% block description %}About Turbo8bit - a love letter to the Commodore 64, built to teach BASIC, 6502 assembly, and the hardware that made the C64 the best-selling computer of all time.{% endblock %}
+{% block title %}About the C64 Emulator &amp; Programming Lab | 64Ready{% endblock %}
+{% block description %}About 64Ready: a free Commodore 64 emulator and programming lab for BASIC, 6502 assembly, games, hardware exploration and SID music.{% endblock %}
+{% block heading %}About 64Ready{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='site-cards/v5.css') }}">
+{% endblock %}
 
 {% block content %}
-<div class="about-page">
-    
-    
-    <div class="about-content">
-        <div class="about-section">
-            <h2>THE STORY</h2>
-            <div class="story-intro">
-                <img class="about-logo" src="{{ url_for('static', filename='icons/favicon-512.png') }}" alt="Turbo8bit logo" width="256" height="256">
-                <div class="story-text">
-                    <p>Turbo8bit is a tribute to the Commodore 64—the best-selling home computer of all time. This website is dedicated to exploring, understanding, and celebrating this remarkable machine that shaped a generation of programmers and gamers.</p>
-
-                    <p>Here you'll find interactive explorations of the C64's hardware, from the legendary SID sound chip to the VIC-II graphics processor. Write BASIC and 6502 assembly that runs in a real emulator, watch the chips talk over the system bus, and explore the memory map.</p>
-
-                    <p>This page is still a work in progress and experimental. Slowly getting there. <a href="https://github.com/ZacWalk/turbo8bit/issues" target="_blank" rel="noopener">Report bugs here.</a></p>
-                </div>
-            </div>
+<div class="info-section-below about-page">
+    <header class="guide-heading story-intro" data-reading="head">
+        <div>
+            <h2>A C64 in the browser</h2>
+            <p>64Ready is a tribute to the Commodore 64, the best-selling home computer of all time.
+                Learn how it works by running programs on it.</p>
         </div>
-        
-
-        
-        <div class="about-section author-section">
-            <h2>THE AUTHOR</h2>
-            <div class="author-card">
-                <div class="author-info">
-                    <p>This site was created by me, <strong><a href="https://rethinkify.com/">Zac Walker</a></strong>. I have worked in technology for three decades, and the Commodore 64 is where it all started. Like many children of the 1980s, the C64 was my first computer — a gateway to programming, games, and a lifelong love of technology.</p>
-                </div>
-            </div>
-        </div>
-
+        <img class="about-logo" src="{{ url_for('static', filename='icons/logo.svg', v=ASSET_VERSION) }}" alt="64Ready logo" width="201" height="256">
+    </header>
+    <div class="info-columns" data-reading="grid">
+        <section class="info-column" data-reading="panel">
+            <h3>The story</h3>
+            <p>Write <a href="{{ url_for('index') }}">BASIC</a> or <a href="{{ url_for('asm') }}">6502 assembly</a>
+                in the browser emulator, then watch the chips talk over the <a href="{{ url_for('hardware') }}">system bus</a>.
+                The <a href="{{ url_for('sid') }}">SID player</a> and <a href="{{ url_for('memmap') }}">memory map</a>
+                let you look inside the machine while it works.</p>
+            <p>64Ready is still experimental. If something doesn&rsquo;t behave like a C64,
+                <a href="https://github.com/ZacWalk/64ready/issues" target="_blank" rel="noopener">report a bug</a>.</p>
+        </section>
+        <section class="info-column" data-reading="panel">
+            <h3>The author</h3>
+            <p>I&rsquo;m <a href="https://zacwalk.com/">Zac Walker</a>. Like many children of the 1980s, the
+                Commodore 64 was my first computer. It got me into programming and games.</p>
+            <p>Three decades into a career in technology, I&rsquo;m still interested in what that machine can do.</p>
+        </section>
     </div>
+    <section class="guide-chapter" id="my-sites" aria-labelledby="my-sites-heading">
+        <h2 id="my-sites-heading">My other sites</h2>
+        {% with site_to_replace = '64ready' %}
+            {% include '_site_cards.html' %}
+        {% endwith %}
+    </section>
 </div>
 {% endblock %}

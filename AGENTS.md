@@ -1,8 +1,10 @@
 # Agent instructions
 
-**Turbo8bit** — a Flask site on Google App Engine that teaches the Commodore 64,
+**64Ready** — a Flask site on Google App Engine that teaches the Commodore 64,
 built around a C64 emulator written from scratch in JavaScript. Hosted at
-turbo8bit.com.
+64ready.com. The Google Cloud display name is `64Ready`; the project ID is
+`c64ready`. The local folder is `turbo8bit`; the upstream is `ZacWalk/64ready`. Keep legacy
+`turbo8bit.com` mappings/DNS for permanent redirects.
 
 Prioritise **theory building** and **design for change**: the code should leave a
 clear, shared mental model for the next human or agent to read it.
@@ -26,15 +28,15 @@ Fonts. Keep it that way.
 
 ```powershell
 .\dd.ps1 run             # dev server on http://localhost:8082
-.\dd.ps1 test            # pytest; baseline is 694 passed, 25 skipped, 0 failed
+.\dd.ps1 test            # pytest; baseline is 710 passed, 25 skipped, 0 failed
 .\dd.ps1 format          # Black (-Check to report without rewriting)
 .\dd.ps1 deploy          # App Engine (project is hard-pinned inside dd.ps1)
-.\dd.ps1 gen             # regenerate logo + favicons + OG image + BASIC sample previews
+.\dd.ps1 gen             # regenerate favicons + OG image + BASIC sample previews
 .\dd.ps1 crt             # publish CRT cartridges to Cloud Storage
 ```
 
-The 25 skips are cartridge tests whose CRT dumps are not in the repo. The suite
-collects 719 cases. Investigate unexpected drops in collection, and update this
+The 25 skips are cartridge tests without dumps at the local fixture paths. The suite
+collects 735 cases. Investigate unexpected drops in collection, and update this
 baseline when adding tests.
 
 ## Layout
@@ -53,11 +55,14 @@ web/
                               # games.html extends asm.html (see below)
   static/
     css/style.css             # every style on the site, single file
+    icons/                    # logo.svg, drawn by hand; tools/gen_favicons.py
+                              # renders the favicons and the OG image from it
     basic/  assembly/         # sample programs + index.json manifests
                               # (gallery descriptions, topics, demo flags)
     basic/previews/           # recorded by tools/gen_sample_previews.py
     games/                    # one complete game per .asm + index.json
-                              # (the text of the /games cards)
+                              # (the text of the /games cards; "sid": "8580"
+                              # runs that game on an 8580)
     sid/                      # .sid tunes
     js/
       examples.js             # sample picker shared by /, /asm and /games
@@ -71,6 +76,8 @@ web/
       emulator/               # the C64 emulator (see README for the module table)
 tools/                        # gen_favicons.py, gen_sample_previews.py,
                               # parse_memmap.py
+  zz/                         # ZZ's sources and Node build tools: edit the
+                              # zz_*.asm parts, not games/zz1.asm (see its README)
 tests/                        # pytest + py_mini_racer, helpers in tests/js/
 ```
 
@@ -295,24 +302,38 @@ Layout classes: `.workspace`, `.workspace-primary`, `.workspace-secondary`,
 `.info-section-below`, `.info-columns`, `.info-column`.
 
 Panels sit side by side above 1024px and stack below it.
+The BASIC, Assembly and Games labs share a short introduction with links to the
+screen, editor and that lab's reference. In the stacked layout the editor also
+links back to the screen: running a listing need not move the reader's viewport.
+
+Reading sections use the vendored `static/reading/v1.css` for grids, rules and
+frames (`data-reading`). `.guide-heading` and `.info-column` supply the local type. The BASIC and Assembly
+quick starts link to their chapters with ordinary fragment links. Prose uses
+the system reading face; headings, key names and examples stay monospaced.
+Keep all reference text visible and in reading order as the grid stacks.
 
 ### Design principles
 
 1. **Consistency** — every screen follows the same pattern.
 2. **Hierarchy** — interact above, read below.
-3. **C64 aesthetic** — the page frames the emulated screen. The header and
-   footer are the C64's blue with its light blue border; everything between
-   is a darker, low-chroma version of that hue, so the emulated screen is
-   always the brightest thing on the page. `style.css` has three colour
+3. **C64 aesthetic** — the workbench, header and footer are graphite. The
+   emulated screen, SID display and chip readings carry the machine colours.
+   `style.css` has three colour
    layers: `--c64-*` is the VIC-II palette, the same values as `PALETTE` in
    `vic-ii.js` (change them together); `--ui-*` are the surfaces, lines and
    text; `--tint-*` are palette hues lifted to pass WCAG AA as text on those
    surfaces. Use the tokens, not literal colours. Roles: yellow is the current
    or focused thing, light blue a selected option, green runs, red stops or
    resets, cyan labels and links. The editor and the quick-start listings
-   share `--syntax-*`. `tools/gen_favicons.py` keys the flat background out of
-   `raw-images/favicon.png` for the header logo, and puts the icons and the
-   social image on the same C64 blue.
+   share `--syntax-*`. The editor paints its source on a highlight layer; keep
+   its cell metrics identical to the native textarea and its gutter. Forced
+   colours use the native textarea text instead. The page logo, `static/icons/logo.svg`, is a hand-drawn
+   vector on a transparent background. Its parachute is the C64's case badge:
+   the badge's warm grey, its five stripes in order and its "64".
+   `tools/gen_favicons.py` renders it onto graphite for the icons and onto the
+   blue C64 screen for the social image, so regenerate them from the SVG rather than
+   editing the PNGs. `raw-images/favicon.png` is the original painting the
+   logo was redrawn from; nothing is generated from it.
 4. **Discoverability** — quick-start guides are always visible, never hidden
    behind a tab.
 5. **Accessible** — interactive canvases carry an `aria-label` and are focusable,

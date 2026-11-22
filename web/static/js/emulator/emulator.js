@@ -702,7 +702,7 @@ export class C64Emulator {
     handleKeyPress(e) {
         if (e.defaultPrevented || e.isComposing || e.metaKey) return;
         if (e.target !== this.canvas && e.target?.closest(
-            'input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"])'
+            'input, textarea, select, button, summary, a, [contenteditable]:not([contenteditable="false"])'
         )) return;
         // Ctrl+V stays a browser paste, which the page types into the C64.
         if (e.ctrlKey && (e.key === 'v' || e.key === 'V')) return;

@@ -144,7 +144,7 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
     const turboButton = button('turbo');
     const showState = () => {
         if (pauseButton) {
-            pauseButton.textContent = emulator.paused ? '▶ Resume' : '⏸ Pause';
+            pauseButton.textContent = emulator.paused ? 'Resume' : 'Pause';
             pauseButton.setAttribute('aria-pressed', String(emulator.paused));
         }
         if (turboButton) {

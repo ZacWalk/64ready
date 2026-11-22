@@ -177,13 +177,15 @@ def test_releasing_one_shift_keeps_other_shift_down(emulator_ui):
     assert ctx.eval("emulator.machine.keys.has('1,7')")
 
 
-@pytest.mark.parametrize("tag", ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"])
+@pytest.mark.parametrize("tag", ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY", "A"])
 def test_native_controls_keep_their_keyboard_events(emulator_ui, tag):
     ctx = emulator_ui
     ctx.eval(
         f"""
-        var control = {{ tagName: '{tag}', closest() {{ return this; }} }};
-        var event = keyEvent('a', 'KeyA', control);
+        var control = {{
+            closest(selector) {{ return selector.split(', ').includes('{tag}'.toLowerCase()) ? this : null; }}
+        }};
+        var event = keyEvent('Enter', 'Enter', control);
         emulator.handleKeyPress(event);
         """
     )
