@@ -6,7 +6,7 @@
 {% block heading %}Online Commodore 64 Emulator and BASIC Lab{% endblock %}
 
 {% block content %}
-{{ lab_intro('BASIC lab', 'Editor Run loads your listing. Screen RUN repeats it.', 'Sample gallery', 'galleryTitle') }}
+{{ lab_intro('BASIC lab', 'Use Run in the editor to load your listing. Type RUN on the C64 screen to run it again.', 'Sample gallery', 'galleryTitle') }}
 <div class="c64-page">
     <!-- Emulator Panel -->
     <div class="c64-emulator-column" id="lab-screen" tabindex="-1">
@@ -63,11 +63,11 @@
 </div>
 
 <section class="sample-gallery" aria-labelledby="galleryTitle">
-    <header class="guide-heading gallery-header" data-reading="head">
+    <header class="guide-heading gallery-header">
         <div>
             <h2 id="galleryTitle">Sample gallery</h2>
-            <p>Every preview was recorded on this emulator. Choose one to load it into the editor and run it,
-                then watch it from the inside in the program view.</p>
+            <p>Each preview is a recording from this emulator. Choose a sample to run it and see its BASIC listing
+                in the editor.</p>
             <p>New to BASIC? Start with the <a href="#basic-quick-start">quick start</a>.
                 For complete games to play and change, try the <a href="{{ url_for('games') }}">C64 games in 6502 assembly</a>.</p>
         </div>
@@ -79,7 +79,7 @@
 
 <!-- BASIC Quick Start Guide -->
 <section class="info-section-below basic-quickstart" aria-labelledby="basic-quick-start">
-    <header class="guide-heading" data-reading="head">
+    <header class="guide-heading">
         <h2 id="basic-quick-start">Commodore 64 BASIC Quick Start</h2>
         <p>At the READY. prompt, <abbr title="Beginner&rsquo;s All-purpose Symbolic Instruction Code">BASIC</abbr>
             can execute a single command or run a whole listing.</p>

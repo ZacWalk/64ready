@@ -153,33 +153,34 @@ const document = {
 """
 
 
-@pytest.fixture
-def memory_page():
+FIXTURE_ENTRIES = [
+    dict(
+        address=1,
+        name="R6510",
+        hex_addr="$0001",
+        title="CPU port",
+        region="zeropage",
+    ),
+    dict(
+        address=0xD400,
+        name="FRELO1",
+        hex_addr="$D400",
+        title="SID frequency",
+        region="sid",
+    ),
+    dict(
+        address=0xE000,
+        name="KERNAL_TEST",
+        hex_addr="$E000",
+        title="Test entry",
+        region="kernal",
+    ),
+]
+
+
+def build_memory_page(entries):
     template = (ROOT / "web" / "templates" / "memmap.html").read_text(encoding="utf-8")
     controls = TemplateControls(template).elements
-    entries = [
-        dict(
-            address=1,
-            name="R6510",
-            hex_addr="$0001",
-            title="CPU port",
-            region="zeropage",
-        ),
-        dict(
-            address=0xD400,
-            name="FRELO1",
-            hex_addr="$D400",
-            title="SID frequency",
-            region="sid",
-        ),
-        dict(
-            address=0xE000,
-            name="KERNAL_TEST",
-            hex_addr="$E000",
-            title="Test entry",
-            region="kernal",
-        ),
-    ]
     ctx = MiniRacer()
     ctx.eval(DOM)
     ctx.eval(
@@ -207,7 +208,12 @@ def memory_page():
         + body
         + ";globalThis.referencePage = {state, getMemoryLayout, updateMemoryMap};})();"
     )
-    yield ctx
+    return ctx
+
+
+@pytest.fixture
+def memory_page():
+    yield build_memory_page(FIXTURE_ENTRIES)
 
 
 # The published PLA table lists physical high/low latch levels, not asserted
@@ -387,6 +393,143 @@ def test_toggle_controls_expose_their_current_state(memory_page):
         """document.querySelectorAll('.bit-btn, .signal-btn, .vic-bank-btn, .preset-btn')
             .every(button => button.getAttribute('aria-pressed') === String(button.classList.contains('active')))"""
     )
+
+
+def test_readouts_show_the_port_bits_and_the_inverted_bank_bits(memory_page):
+    memory_page.eval(
+        """document.querySelector('[data-bit="loram"]').click();
+        document.querySelector('[data-bank="2"]').click();"""
+    )
+
+    def read(element_id):
+        return memory_page.eval(f"document.getElementById('{element_id}').textContent")
+
+    assert read("port-value") == "$36"
+    assert [read(f"port-bit-{bit}") for bit in (2, 1, 0)] == ["1", "1", "0"]
+    # CIA 2 selects the VIC-II bank with inverted bits.
+    assert read("vic-bits") == "%01"
+
+
+def test_a_rows_locations_are_one_tab_stop_that_arrows_move_through():
+    page = build_memory_page(
+        [
+            dict(
+                address=0xE000 + i,
+                name=f"KERNAL_{i}",
+                hex_addr=f"${0xE000 + i:04X}",
+                title="",
+                region="kernal",
+            )
+            for i in range(3)
+        ]
+    )
+
+    def tab_stops():
+        return json.loads(
+            page.eval(
+                "JSON.stringify(document.querySelectorAll('.mem-cell').map(cell => cell.tabIndex))"
+            )
+        )
+
+    assert tab_stops() == [0, -1, -1]
+    page.eval(
+        """document.querySelector('.mem-cell').focus();
+        document.activeElement.fire('keydown', {key: 'ArrowRight'});"""
+    )
+    assert page.eval("document.activeElement.getAttribute('aria-label')").endswith(
+        "KERNAL_1"
+    )
+    assert tab_stops() == [-1, 0, -1]
+    page.eval("document.activeElement.fire('keydown', {key: 'End'});")
+    assert page.eval("document.getElementById('entry-name').textContent") == "KERNAL_2"
+    page.eval("document.activeElement.fire('keydown', {key: 'Home'});")
+    assert tab_stops() == [0, -1, -1]
+
+
+@pytest.mark.parametrize(
+    ("query", "name", "address"),
+    [
+        ("frelo1", "FRELO1", "$D400 (54272)"),
+        ("$d400", "FRELO1", "$D400 (54272)"),
+        ("54272", "FRELO1", "$D400 (54272)"),
+        ("0001", "R6510", "$0001 (1)"),
+        ("e000", "KERNAL_TEST", "$E000 (57344)"),
+        ("sid freq", "FRELO1", "$D400 (54272)"),
+        ("$A000", "BASIC ROM", "$A000-$BFFF"),
+        ("zzz", "Not found", "zzz"),
+    ],
+)
+def test_find_takes_labels_titles_and_hex_or_decimal_addresses(
+    memory_page, query, name, address
+):
+    memory_page.eval(
+        f"document.getElementById('memory-find-input').value = {json.dumps(query)};"
+        "document.getElementById('memory-find').fire('submit');"
+    )
+    assert memory_page.eval("document.getElementById('entry-name').textContent") == name
+    assert (
+        memory_page.eval("document.getElementById('entry-address').textContent")
+        == address
+    )
+
+
+def test_find_prefers_a_label_to_plain_hex():
+    # FAC could be $0FAC; with no $ it is read as the start of a label first.
+    page = build_memory_page(
+        [
+            dict(
+                address=0x61,
+                name="FAC1",
+                hex_addr="$0061",
+                title="Floating Point Accumulator #1",
+                region="zeropage",
+            )
+        ]
+    )
+    page.eval(
+        """document.getElementById('memory-find-input').value = 'fac';
+        document.getElementById('memory-find').fire('submit');"""
+    )
+    assert page.eval("document.getElementById('entry-name').textContent") == "FAC1"
+
+
+def test_found_location_is_marked_until_escape(memory_page):
+    def marked():
+        return json.loads(
+            memory_page.eval(
+                "JSON.stringify(document.querySelectorAll('.shown').map(cell => cell.getAttribute('aria-label')))"
+            )
+        )
+
+    memory_page.eval(
+        """document.getElementById('memory-find-input').value = 'FRELO1';
+        document.getElementById('memory-find').fire('submit');"""
+    )
+    assert marked() == ["$D400 - FRELO1"]
+    memory_page.eval("document.fire('keydown', {key: 'Escape'});")
+    assert marked() == []
+
+
+def test_long_descriptions_end_at_a_sentence_with_hyphenated_words_rejoined():
+    sentence = (
+        "This routine adds the text of one string onto the end of an-\nother (A$+B$). "
+    )
+    page = build_memory_page(
+        [
+            dict(
+                address=0xB63D,
+                name="CAT",
+                hex_addr="$B63D",
+                title="Concatenate",
+                region="basic",
+                description=sentence * 8,
+            )
+        ]
+    )
+    page.eval("document.querySelector('.mem-cell').click();")
+    text = page.eval("document.getElementById('entry-description').textContent")
+    assert "another (A$+B$)." in text and "an-" not in text
+    assert text.endswith("(A$+B$).") and len(text) <= 400
 
 
 @pytest.mark.parametrize(

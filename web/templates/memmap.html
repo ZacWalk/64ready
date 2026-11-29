@@ -17,56 +17,70 @@
                 <div class="control-group">
                     <h3>CPU PORT ($01)</h3>
                     <div class="bit-controls">
-                        <button class="bit-btn active" data-bit="loram" aria-pressed="true" title="LORAM - BASIC requires both LORAM and HIRAM">
-                            <span class="bit-value">1</span>
+                        <button type="button" class="bit-btn active" data-bit="loram" aria-pressed="true" title="LORAM: with HIRAM, selects BASIC ROM at $A000 (key 1)">
+                            <span class="bit-number">BIT 0</span>
                             <span class="bit-name">LORAM</span>
-                        </button>
-                        <button class="bit-btn active" data-bit="hiram" aria-pressed="true" title="HIRAM - KERNAL ROM visible">
                             <span class="bit-value">1</span>
+                        </button>
+                        <button type="button" class="bit-btn active" data-bit="hiram" aria-pressed="true" title="HIRAM: selects KERNAL ROM at $E000 (key 2)">
+                            <span class="bit-number">BIT 1</span>
                             <span class="bit-name">HIRAM</span>
-                        </button>
-                        <button class="bit-btn active" data-bit="charen" aria-pressed="true" title="CHAREN - I/O or Char ROM">
                             <span class="bit-value">1</span>
+                        </button>
+                        <button type="button" class="bit-btn active" data-bit="charen" aria-pressed="true" title="CHAREN: I/O (1) or character ROM (0) at $D000 (key 3)">
+                            <span class="bit-number">BIT 2</span>
                             <span class="bit-name">CHAREN</span>
+                            <span class="bit-value">1</span>
                         </button>
                     </div>
                     <div class="port-value">
-                        $01 = <code id="port-value">$37</code> (default: $37)
+                        $01 = <code id="port-value">$37</code>
+                        <code class="port-binary">%00110<span class="port-bit" id="port-bit-2">1</span><span class="port-bit" id="port-bit-1">1</span><span class="port-bit" id="port-bit-0">1</span></code>
                     </div>
+                    <p class="control-hint">Keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> toggle the bits.</p>
                 </div>
                 
                 <div class="control-group">
-                    <h3>CARTRIDGE SIGNALS</h3>
+                    <h3>CARTRIDGE LINES</h3>
                     <div class="signal-controls">
-                        <button class="signal-btn" data-signal="game" aria-pressed="false" title="Pull /GAME LOW; pressed means asserted">
-                            /GAME
+                        <button type="button" class="signal-btn" data-signal="game" aria-pressed="false" title="Pull /GAME low; pressed means asserted">
+                            <span class="signal-name">/GAME</span>
+                            <span class="signal-level">HIGH</span>
                         </button>
-                        <button class="signal-btn" data-signal="exrom" aria-pressed="false" title="Pull /EXROM LOW; pressed means asserted">
-                            /EXROM
+                        <button type="button" class="signal-btn" data-signal="exrom" aria-pressed="false" title="Pull /EXROM low; pressed means asserted">
+                            <span class="signal-name">/EXROM</span>
+                            <span class="signal-level">HIGH</span>
                         </button>
                     </div>
+                    <p class="control-hint">A cartridge pulls these low to map in its ROM.</p>
                 </div>
                 
                 <div class="control-group">
                     <h3>QUICK PRESETS</h3>
                     <div class="presets">
-                        <button class="preset-btn active" data-preset="default" aria-pressed="true">
-                            DEFAULT ($37) - Normal BASIC
+                        <button type="button" class="preset-btn active" data-preset="default" aria-pressed="true">
+                            <span class="preset-name">DEFAULT <code>$37</code></span>
+                            <span class="preset-use">BASIC, KERNAL, I/O</span>
                         </button>
-                        <button class="preset-btn" data-preset="allram" aria-pressed="false">
-                            ALL RAM ($30) - 64K RAM
+                        <button type="button" class="preset-btn" data-preset="allram" aria-pressed="false">
+                            <span class="preset-name">ALL RAM <code>$30</code></span>
+                            <span class="preset-use">64 KB of RAM</span>
                         </button>
-                        <button class="preset-btn" data-preset="nobasic" aria-pressed="false">
-                            NO BASIC ($36) - Games
+                        <button type="button" class="preset-btn" data-preset="nobasic" aria-pressed="false">
+                            <span class="preset-name">NO BASIC <code>$36</code></span>
+                            <span class="preset-use">KERNAL and I/O</span>
                         </button>
-                        <button class="preset-btn" data-preset="nokernal" aria-pressed="false">
-                            NO KERNAL ($35) - Expert
+                        <button type="button" class="preset-btn" data-preset="nokernal" aria-pressed="false">
+                            <span class="preset-name">NO KERNAL <code>$35</code></span>
+                            <span class="preset-use">RAM and I/O</span>
                         </button>
-                        <button class="preset-btn" data-preset="charrom" aria-pressed="false">
-                            CHAR ROM ($33) - Read chars
+                        <button type="button" class="preset-btn" data-preset="charrom" aria-pressed="false">
+                            <span class="preset-name">CHAR ROM <code>$33</code></span>
+                            <span class="preset-use">Read the font</span>
                         </button>
-                        <button class="preset-btn" data-preset="ultimax" aria-pressed="false">
-                            ULTIMAX - Cartridge mode
+                        <button type="button" class="preset-btn" data-preset="ultimax" aria-pressed="false">
+                            <span class="preset-name">ULTIMAX</span>
+                            <span class="preset-use">Cartridge mode</span>
                         </button>
                     </div>
                 </div>
@@ -74,55 +88,28 @@
                 <div class="control-group">
                     <h3>VIC-II BANK ($DD00)</h3>
                     <div class="vic-bank-controls">
-                        <button class="vic-bank-btn active" data-bank="0" aria-pressed="true" title="Bank 0: $0000-$3FFF">
+                        <button type="button" class="vic-bank-btn active" data-bank="0" aria-pressed="true" title="Bank 0: $0000-$3FFF">
                             <span class="bank-num">0</span>
                             <span class="bank-range">$0000</span>
                         </button>
-                        <button class="vic-bank-btn" data-bank="1" aria-pressed="false" title="Bank 1: $4000-$7FFF">
+                        <button type="button" class="vic-bank-btn" data-bank="1" aria-pressed="false" title="Bank 1: $4000-$7FFF">
                             <span class="bank-num">1</span>
                             <span class="bank-range">$4000</span>
                         </button>
-                        <button class="vic-bank-btn" data-bank="2" aria-pressed="false" title="Bank 2: $8000-$BFFF">
+                        <button type="button" class="vic-bank-btn" data-bank="2" aria-pressed="false" title="Bank 2: $8000-$BFFF">
                             <span class="bank-num">2</span>
                             <span class="bank-range">$8000</span>
                         </button>
-                        <button class="vic-bank-btn" data-bank="3" aria-pressed="false" title="Bank 3: $C000-$FFFF">
+                        <button type="button" class="vic-bank-btn" data-bank="3" aria-pressed="false" title="Bank 3: $C000-$FFFF">
                             <span class="bank-num">3</span>
                             <span class="bank-range">$C000</span>
                         </button>
                     </div>
                     <div class="port-value">
-                        VIC sees: <code id="vic-range">$0000-$3FFF</code>
+                        VIC sees <code id="vic-range">$0000-$3FFF</code>
+                        <span>$DD00 bits 1-0 = <code id="vic-bits">%11</code></span>
                     </div>
                 </div>
-                
-                <div class="memory-legend">
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #2d5a27;"></span> RAM
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #5a2d5a;"></span> BASIC
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #5a5a2d;"></span> KERNAL
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #5a2d2d;"></span> I/O
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #2d5a5a;"></span> CHAR
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #5a4a2d;"></span> CART-LO
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color" style="background: #4a5a2d;"></span> CART-HI
-                    </div>
-                    <div class="legend-item">
-                        <span class="legend-color region-unmapped"></span> UNMAPPED
-                    </div>
-                </div>
-                
             </div>
         </div>
     </div>
@@ -130,16 +117,33 @@
     <!-- Middle Panel: Memory Map Display -->
     <div class="workspace-secondary">
         <div class="panel-content memmap-table-panel">
-            <div class="panel-header">
+            <div class="panel-header memmap-table-header">
                 <h2>MEMORY MAP</h2>
+                <p class="config-value" id="config-summary">BASIC + KERNAL + I/O visible</p>
+                <form class="memory-find" id="memory-find" role="search">
+                    <label for="memory-find-input">Find</label>
+                    <input type="search" id="memory-find-input" list="memory-labels" autocomplete="off"
+                           spellcheck="false" placeholder="$D020, 53280 or EXTCOL">
+                    <datalist id="memory-labels"></datalist>
+                </form>
             </div>
+            <ul class="region-legend" aria-label="Colour key">
+                <li><span class="legend-color region-ram"></span>RAM</li>
+                <li><span class="legend-color region-basic"></span>BASIC</li>
+                <li><span class="legend-color region-kernal"></span>KERNAL</li>
+                <li><span class="legend-color region-io"></span>I/O</li>
+                <li><span class="legend-color region-charrom"></span>CHAR ROM</li>
+                <li><span class="legend-color region-cart-lo"></span>CART LO</li>
+                <li><span class="legend-color region-cart-hi"></span>CART HI</li>
+                <li><span class="legend-color region-unmapped"></span>UNMAPPED</li>
+            </ul>
             <div class="panel-body memmap-table-body">
                 <table class="memory-table">
                     <thead>
                         <tr>
                             <th class="addr-header">ADDR</th>
                             <th class="cpu-header">CPU VIEW</th>
-                            <th class="details-header">DETAILS</th>
+                            <th class="details-header">LOCATIONS</th>
                             <th class="vic-header">VIC-II</th>
                         </tr>
                     </thead>
@@ -155,28 +159,23 @@
     <div class="workspace-tertiary">
         <div class="panel-content">
             <div class="panel-header">
-                <h2>REGION DETAILS</h2>
-                <p class="panel-subtitle">Focus, click or hover over memory cells for details. Keys 1, 2 and 3 toggle LORAM, HIRAM and CHAREN.</p>
+                <h2>DETAILS</h2>
+                <button type="button" class="details-close" id="details-close"><span aria-hidden="true">✕</span> Close</button>
             </div>
             <div class="panel-body region-details-body">
                 <div class="region-details-panel" aria-live="polite">
                     <div class="region-info active" id="info-entry-details">
-                        <h4 id="entry-name">Memory Map</h4>
-                        <div class="range" id="entry-address">Focus, click or hover over cells for details</div>
-                        <p id="entry-description">The cells on the right of each memory region show documented memory locations from "Mapping the Commodore 64".</p>
-                        <p id="entry-title" style="color: var(--c64-yellow); display: none;"></p>
+                        <h3 id="entry-name">Memory map</h3>
+                        <div class="range" id="entry-address">Nothing selected</div>
+                        <p class="entry-title" id="entry-title" style="display: none;"></p>
+                        <p id="entry-description">Each block in the CPU column is what the CPU reads there. The squares beside it are documented locations from &ldquo;Mapping the Commodore 64&rdquo;, and the last column is what the VIC-II sees.</p>
                         <div class="details" id="entry-bits-container" style="display: none;">
-                            <h4>Bit Fields</h4>
+                            <h4>Bit fields</h4>
                             <ul id="entry-bits"></ul>
-                        </div>
-                        <div class="current-config">
-                            <h4>Current Configuration</h4>
-                            <div class="config-value" id="config-summary">
-                                BASIC + KERNAL + I/O visible
-                            </div>
                         </div>
                     </div>
                 </div>
+                <p class="panel-hint">Point at, tap or focus a block or a square to see what is there. <kbd>Esc</kbd> clears.</p>
             </div>
         </div>
     </div>
@@ -184,7 +183,7 @@
 
 <!-- Information Section Below -->
 <section class="info-section-below memmap-info" aria-labelledby="memory-guide">
-    <header class="guide-heading" data-reading="head">
+    <header class="guide-heading">
         <h2 id="memory-guide">Memory regions reference</h2>
         <p>The CPU column shows what the CPU reads. A write to ROM usually reaches the RAM beneath it;
             an I/O access reaches a device. These regions describe a C64 without a cartridge.</p>

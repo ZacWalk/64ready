@@ -9,17 +9,17 @@
 
 {% block content %}
 <div class="info-section-below about-page">
-    <header class="guide-heading story-intro" data-reading="head">
+    <header class="guide-heading story-intro">
         <div>
             <h2>A C64 in the browser</h2>
-            <p>64Ready is a tribute to the Commodore 64, the best-selling home computer of all time.
-                Learn how it works by running programs on it.</p>
+            <p>Type a few lines of BASIC, run them, then look inside the Commodore 64 to see what changed.
+                The emulator runs in your browser.</p>
         </div>
         <img class="about-logo" src="{{ url_for('static', filename='icons/logo.svg', v=ASSET_VERSION) }}" alt="64Ready logo" width="201" height="256">
     </header>
     <div class="info-columns" data-reading="grid">
         <section class="info-column" data-reading="panel">
-            <h3>The story</h3>
+            <h3>Inside the machine</h3>
             <p>Write <a href="{{ url_for('index') }}">BASIC</a> or <a href="{{ url_for('asm') }}">6502 assembly</a>
                 in the browser emulator, then watch the chips talk over the <a href="{{ url_for('hardware') }}">system bus</a>.
                 The <a href="{{ url_for('sid') }}">SID player</a> and <a href="{{ url_for('memmap') }}">memory map</a>
@@ -29,9 +29,9 @@
         </section>
         <section class="info-column" data-reading="panel">
             <h3>The author</h3>
-            <p>I&rsquo;m <a href="https://zacwalk.com/">Zac Walker</a>. Like many children of the 1980s, the
-                Commodore 64 was my first computer. It got me into programming and games.</p>
-            <p>Three decades into a career in technology, I&rsquo;m still interested in what that machine can do.</p>
+            <p>I&rsquo;m <a href="https://zacwalk.com/">Zac Walker</a>. The Commodore 64 was my first computer.
+                I learned to program on it in the 1980s. I built 64Ready so you can try the same machine
+                without finding one first.</p>
         </section>
     </div>
     <section class="guide-chapter" id="my-sites" aria-labelledby="my-sites-heading">

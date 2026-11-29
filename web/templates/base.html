@@ -50,11 +50,18 @@
     {
         "@context": "https://schema.org",
         "@type": "WebSite",
+        "@id": "{{ canonical_url_for('index') }}#website",
         "name": "64Ready",
         "alternateName": "64 Ready",
         "url": "{{ canonical_url_for('index') }}",
         "description": "Learn about the Commodore 64 by coding in BASIC and 6502 assembler.",
-        "inLanguage": "en"
+        "inLanguage": "en",
+        "author": {
+            "@type": "Person",
+            "@id": "https://zacwalk.com/#zac",
+            "name": "Zac Walker",
+            "url": "https://zacwalk.com/"
+        }
     }
     </script>
 
