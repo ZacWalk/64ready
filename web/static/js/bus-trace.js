@@ -188,8 +188,8 @@ export function recordAccesses(machine, action, keep = () => true) {
         if (keep(event, index++)) events.push(event);
     };
     cpu.step = function () {
-        // An interrupt is taken instead of the instruction at PC.
-        const interrupting = cpu.nmiPending || (cpu.irqPending && !(cpu.P & 0x04));
+        // An interrupt is taken instead of the instruction at PC (unless CLI/PLP delays IRQ by one instruction).
+        const interrupting = cpu.nmiPending || (cpu.irqPending && !(cpu.P & 0x04) && !cpu.irqDelay);
         instruction = interrupting ? 'interrupt' : cpu.PC;
         return step.call(cpu);
     };

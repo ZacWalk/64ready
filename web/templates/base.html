@@ -20,7 +20,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icons/favicon-180.png', v=ASSET_VERSION) }}">
     <meta name="author" content="Zac Walker">
     <meta name="keywords" content="Commodore 64, C64, 6502, 6510, BASIC, assembly, SID, VIC-II, retro computing, emulator, 8-bit">
-    <link rel="canonical" href="{{ canonical_url }}">
+    {% block indexing %}<link rel="canonical" href="{{ canonical_url }}">{% endblock %}
 
     <!-- Open Graph -->
     <meta property="og:type" content="website">
@@ -38,8 +38,8 @@
     <meta name="twitter:image" content="{{ og_image }}">
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=ASSET_VERSION) }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='site-cards/identity-v1.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='reading/v1.css') }}">
+    {{ site_menu.identity_css() }}
+    {{ site_menu.reading_css() }}
     {{ site_menu.assets() }}
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -81,13 +81,17 @@
         <nav class="main-nav" aria-label="Main">
             {% for path, label, blurb in NAV_ITEMS %}
             <a href="{{ path }}" title="{{ blurb }}"
-               {%- if request.path == path %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+               {%- if request.path == path %} class="active" aria-current="page"
+               {%- elif path == '/' and request.path in ('/asm', '/games') %} class="active" aria-current="location"{% endif %}>{{ label }}</a>
             {% endfor %}
             {% if user.email or google_client_id %}
             <div class="user-auth">
             {% if user.email %}
                 <span class="user-name">{{ user.name or user.email }}</span>
-                <a href="/auth/logout" class="auth-btn">Logout</a>
+                <form method="post" action="{{ url_for('logout') }}" class="auth-logout-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="auth-btn">Logout</button>
+                </form>
             {% elif google_client_id %}
                 <div id="g_id_onload"
                     data-client_id="{{ google_client_id }}"

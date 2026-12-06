@@ -1,9 +1,9 @@
 //
-// @fileoverview Screen tools for the BASIC and Assembly labs
+// @fileoverview Screen tools for the emulator page
 // @module lab/screen-tools
 //
 // Adds the controls a learner reaches for while a program runs - pause,
-// turbo, a CRT look, snapshot and full screen - plus:
+// turbo, a CRT look, snapshot, cinema and full screen - plus:
 // - Paste: Ctrl+V on the focused screen types the clipboard into the C64,
 //   with {CLR}-style control codes expanded as in the BASIC editor.
 // - The inspector: point at the screen to see the memory behind it. For a
@@ -13,8 +13,6 @@
 //
 // The inspector reads what the VIC-II reads (physical RAM, colour RAM and
 // character ROM), never machine.read(), so it cannot disturb the program.
-//
-// @see https://www.turbo8bit.com/
 //
 
 import { rom_chars } from '../emulator/roms.js';
@@ -35,7 +33,11 @@ const WINDOW_LEFT = 32;
 const WINDOW_TOP = 36;
 
 const CRT_PREFERENCE = 'turbo8bit.crt';
+const CINEMA_PREFERENCE = 'turbo8bit.cinema';
 const INSPECT_EVERY_FRAMES = 5;
+// In full screen the controls under the picture fade after this long without
+// the pointer moving.
+const DECK_SHOW_MS = 2500;
 
 const hex = (value, digits) => '$' + value.toString(16).toUpperCase().padStart(digits, '0');
 
@@ -107,22 +109,28 @@ export function inspectScreen(machine, x, y) {
             ? rom_chars[(charAddr & 0x0800) + glyphCode * 8 + line]
             : machine.ram[(charAddr + glyphCode * 8 + line) & 0xFFFF]);
     }
+    const bgReg = mode === MODE_EXTENDED_BACKGROUND ? 0x021 + ((code >> 6) & 3) : 0x021;
     return {
         ...base,
         area: 'character',
         code,
         glyph,
         color: io[0x800 + offset] & 15,
-        background: io[0x021] & 15
+        background: io[bgReg] & 15
     };
 }
 
 //
 // Wire up the screen toolbar, paste and inspector for one emulator.
 // @param {C64Emulator} emulator
-// @param {Object} elements - { frame, toolbar, inspector, status }
+// @param {Object} elements - { frame, toolbar, inspector, status, theatre }:
+//   theatre is the element that takes the cinema layout
 //
-export function attachScreenTools(emulator, { frame, toolbar, inspector, status }) {
+export function attachScreenTools(emulator, {
+    frame, toolbar, inspector, status, theatre = null,
+    isInspectorActive = () => true,
+    onShowFullscreenMonitor = () => {}
+}) {
     const canvas = emulator.canvas;
     const button = action => toolbar?.querySelector(`[data-screen-action="${action}"]`);
     const say = message => {
@@ -192,8 +200,44 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
         }, 'image/png');
     });
 
+    // ---- Cinema: the screen as big as the window, the panels below it ----
+    const cinemaButton = button('cinema');
+    const setCinema = enabled => {
+        theatre?.classList.toggle('theatre', enabled);
+        cinemaButton?.setAttribute('aria-pressed', String(enabled));
+    };
+    setCinema(storage.get(CINEMA_PREFERENCE) === 'on');
+    cinemaButton?.addEventListener('click', () => {
+        const enabled = !theatre?.classList.contains('theatre');
+        setCinema(enabled);
+        storage.set(CINEMA_PREFERENCE, enabled ? 'on' : 'off');
+        if (enabled) frame.scrollIntoView({ block: 'nearest' });
+        canvas.focus({ preventScroll: true });
+    });
+
     // ---- Full screen keeps the keyboard on the C64 ----
+    // Where the browser allows it, Esc is kept for the C64 (RUN/STOP); the
+    // browser then leaves full screen when Esc is held. A visible Close button
+    // also leaves full screen immediately, and on widescreen displays a
+    // Hide/Show monitor button collapses the side panel and centres the C64.
     const fullscreenButton = button('fullscreen');
+    const exitButtons = [...frame.querySelectorAll('[data-screen-action="exit-fullscreen"]')];
+    const panelToggleButton = frame.querySelector('[data-screen-action="toggle-fs-panel"]');
+    const setFullscreenPanelHidden = hidden => {
+        frame.classList.toggle('fs-panel-hidden', hidden);
+        if (!panelToggleButton) return;
+        panelToggleButton.textContent = hidden ? 'Show monitor' : 'Hide monitor';
+        panelToggleButton.setAttribute('aria-expanded', String(!hidden));
+        panelToggleButton.title = hidden
+            ? 'Show monitor and controls'
+            : 'Hide monitor and centre the C64 screen';
+    };
+    const leaveFullscreen = async () => {
+        if (document.fullscreenElement) {
+            await document.exitFullscreen().catch(() => {});
+        }
+        canvas.focus({ preventScroll: true });
+    };
     fullscreenButton?.addEventListener('click', async () => {
         try {
             if (document.fullscreenElement) {
@@ -201,13 +245,45 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
             } else {
                 await frame.requestFullscreen();
                 canvas.focus({ preventScroll: true });
+                await navigator.keyboard?.lock?.(['Escape'])?.catch(() => {});
             }
-        } catch (error) {
+        } catch {
             say('Full screen is not available in this browser.');
         }
     });
+    for (const exitButton of exitButtons) {
+        exitButton.addEventListener('pointerdown', event => event.preventDefault());
+        exitButton.addEventListener('click', leaveFullscreen);
+    }
+    panelToggleButton?.addEventListener('pointerdown', event => event.preventDefault());
+    panelToggleButton?.addEventListener('click', () => {
+        const nextHidden = !frame.classList.contains('fs-panel-hidden');
+        setFullscreenPanelHidden(nextHidden);
+        if (!nextHidden && frame.dataset.monitor === 'off') onShowFullscreenMonitor();
+        canvas.focus({ preventScroll: true });
+    });
+    let deckTimer = null;
+    const showDeck = () => {
+        frame.classList.add('deck-shown');
+        clearTimeout(deckTimer);
+        deckTimer = setTimeout(() => frame.classList.remove('deck-shown'), DECK_SHOW_MS);
+    };
+    frame.addEventListener('pointermove', () => {
+        if (document.fullscreenElement === frame) showDeck();
+    });
     document.addEventListener('fullscreenchange', () => {
-        fullscreenButton?.setAttribute('aria-pressed', String(document.fullscreenElement === frame));
+        const full = document.fullscreenElement === frame;
+        fullscreenButton?.setAttribute('aria-pressed', String(full));
+        if (full) {
+            setFullscreenPanelHidden(frame.dataset.monitor === 'off');
+            showDeck();
+            say(navigator.keyboard?.lock ? 'Hold Esc or click Close to leave full screen; a short Esc is RUN/STOP.' : '');
+        } else {
+            navigator.keyboard?.unlock?.();
+            frame.classList.remove('deck-shown');
+            setFullscreenPanelHidden(false);
+            if (status?.textContent?.includes('full screen')) say('');
+        }
     });
 
     // ---- Paste types the clipboard, so a listing can be dropped in ----
@@ -251,10 +327,15 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
     };
 
     // Character ROM stores codes 128-255 already reversed, so the glyph bytes
-    // are drawn exactly as the VIC-II draws them.
+    // are drawn exactly as the VIC-II draws them. Reuse context and ImageData.
+    let glyphContext = null;
+    let glyphPixels = null;
     const drawGlyph = info => {
-        const context = glyphCanvas.getContext('2d');
-        const pixels = context.createImageData(8, 8);
+        if (!glyphContext) {
+            glyphContext = glyphCanvas.getContext('2d');
+            glyphPixels = glyphContext.createImageData(8, 8);
+        }
+        const data = glyphPixels.data;
         const on = PALETTE[info.color];
         const off = PALETTE[info.background];
         for (let y = 0; y < 8; y++) {
@@ -262,13 +343,13 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
                 const lit = ((info.glyph[y] >> (7 - x)) & 1) === 1;
                 const rgb = lit ? on : off;
                 const i = (y * 8 + x) * 4;
-                pixels.data[i] = rgb >> 16;
-                pixels.data[i + 1] = (rgb >> 8) & 0xFF;
-                pixels.data[i + 2] = rgb & 0xFF;
-                pixels.data[i + 3] = 255;
+                data[i] = rgb >> 16;
+                data[i + 1] = (rgb >> 8) & 0xFF;
+                data[i + 2] = rgb & 0xFF;
+                data[i + 3] = 255;
             }
         }
-        context.putImageData(pixels, 0, 0);
+        glyphContext.putImageData(glyphPixels, 0, 0);
         glyphCanvas.title = `Glyph bytes: ${info.glyph.map(b => hex(b, 2)).join(' ')}`;
         glyphCanvas.hidden = false;
     };
@@ -282,7 +363,10 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
     };
 
     const inspect = () => {
-        if (!pointer) return;
+        if (!pointer || !isInspectorActive()) {
+            marker.hidden = true;
+            return;
+        }
         const info = inspectScreen(emulator.machine, pointer.x, pointer.y);
         const where = `Sprite X ${info.sprite.x}, Y ${info.sprite.y}`;
         if (info.area === 'border' || info.area === 'background') {
@@ -334,10 +418,17 @@ export function attachScreenTools(emulator, { frame, toolbar, inspector, status 
     // Running programs change what is under a still pointer.
     emulator.onFrame(framesRun => {
         framesSinceInspect += framesRun;
-        if (pointer && framesSinceInspect >= INSPECT_EVERY_FRAMES) {
+        if (pointer && isInspectorActive() && framesSinceInspect >= INSPECT_EVERY_FRAMES) {
             framesSinceInspect = 0;
             inspect();
         }
     });
     showIdle();
+
+    return {
+        syncInspector() {
+            if (!isInspectorActive()) showIdle();
+            else if (pointer) inspect();
+        }
+    };
 }

@@ -1,17 +1,18 @@
 //
-// @fileoverview C64 Emulator UI - Entry point for visual C64 emulation in Turbo8bit
+// @fileoverview C64 Emulator UI - Entry point for visual C64 emulation
 // @module emulator/emulator
 //
-// This is the main entry point for the visual C64 emulator. Import this module
-// in index.html or any page that needs the full C64 experience with screen output.
+// This is the main entry point for the visual C64 emulator, used by the
+// emulator page (lab/emulator-page.js).
 //
 // Provides:
 // - Canvas rendering with VIC-II character and sprite display
 // - Web Audio API output for SID sound
-// - Keyboard input handling
-// - Session persistence (snapshot/restore)
+// - Keyboard input: the PC keyboard as the C64's, or as a joystick
+// - Keys pressed from the page (an on-screen key strip, gamepad buttons)
+//   and gamepads as joysticks
 //
-// Browser Usage (index.html):
+// Browser Usage:
 //   <script type="module">
 //     import { C64Emulator } from '/static/js/emulator/emulator.js';
 //     const emulator = new C64Emulator('screen');
@@ -21,8 +22,6 @@
 // For SID-only playback without visual emulation, see sid-player.js.
 // For the core machine emulation (CPU, memory, I/O), see machine.js.
 // For VIC-II graphics rendering, see vic-ii.js.
-//
-// @see https://www.turbo8bit.com/
 //
 
 import { C64Machine } from './machine.js';
@@ -131,6 +130,30 @@ const SHIFTED_KEY_MATRIX = {
 // Left SHIFT. Only updateShiftKey() may touch this position.
 const SHIFT_KEY = [1, 7];
 
+// Keys the page presses for the visitor: the on-screen key strip and gamepad
+// buttons. Function keys F2-F8 are the shifted F1-F7, like the C64's own.
+const VIRTUAL_KEYS = {
+    RUNSTOP: [7, 7, 'auto'], RETURN: [0, 1, 'auto'], SPACE: [7, 4, 'auto'],
+    CBM: [7, 5, 'auto'], CTRL: [7, 2, 'auto'], HOME: [6, 3, 'auto'], DEL: [0, 0, 'auto'],
+    F1: [0, 4, 'auto'], F3: [0, 5, 'auto'], F5: [0, 6, 'auto'], F7: [0, 3, 'auto'],
+    F2: [0, 4, 'on'], F4: [0, 5, 'on'], F6: [0, 6, 'on'], F8: [0, 3, 'on'],
+    Y: [3, 1, 'auto'], N: [4, 7, 'auto'], 1: [7, 0, 'auto'], 2: [7, 3, 'auto']
+};
+
+// Joystick mode: the arrow keys and the number pad's direction keys move the
+// stick, Space and the pad's 0 or 5 fire. Number pad keys are matched by
+// event.code, as their event.key is a digit.
+const JOYSTICK_BUTTONS = ['up', 'down', 'left', 'right', 'fire'];
+const JOYSTICK_KEYS = {
+    ArrowUp: ['up'], ArrowDown: ['down'], ArrowLeft: ['left'], ArrowRight: ['right'], ' ': ['fire']
+};
+const JOYSTICK_CODES = {
+    Numpad8: ['up'], Numpad2: ['down'], Numpad4: ['left'], Numpad6: ['right'],
+    Numpad7: ['up', 'left'], Numpad9: ['up', 'right'],
+    Numpad1: ['down', 'left'], Numpad3: ['down', 'right'],
+    Numpad0: ['fire'], Numpad5: ['fire']
+};
+
 //
 // The PETSCII code a typed character produces in the C64's default mode, or
 // null for characters it has no key for. Letters type as unshifted (upper
@@ -188,6 +211,7 @@ export class C64Emulator {
         // Audio settings
         this.audioEnabled = options.audioEnabled !== false;
         this.sampleRate = options.sampleRate || 44100;
+        this.workletUrl = options.workletUrl || '/static/js/emulator/audio-worklet.js';
 
         // Create machine with audio settings
         this.machine = new C64Machine({
@@ -199,11 +223,14 @@ export class C64Emulator {
         this.frame = 0;
         this.running = false;
         this.paused = false;  // For debug stepping mode
+        this._needsRender = false;
         this.turbo = false;   // Run as fast as the host allows
         this.fastBoot = false; // Run at turbo speed until BASIC is ready
         this.lastTime = 0;
         this.timeAccumulator = 0;
         this.animationId = null;
+        this._loopBound = () => this.loop();
+        this._keyboardListeners = null;
         this.runGeneration = 0;
         this.audioGeneration = 0;
         this.bootGeneration = 0;
@@ -212,17 +239,26 @@ export class C64Emulator {
         this.bootError = null;
         this.bootWaiters = [];
         this.onReset = options.onReset || null;
+        // Set by the page when a game, a loaded program or a cartridge owns
+        // the machine; a reset clears it. Code that types into BASIC, or
+        // enters a program as SYS would, resets such a machine first.
+        this.takenOver = false;
+        // When set, a function: while it returns true the loop runs at turbo
+        // speed, as it does for a fast boot (the disk drive working).
+        this.autoWarp = null;
 
         // Page tools observe emulated frames and pause/turbo changes here
         // rather than running their own timers.
         this.frameListeners = new Set();
         this.stateListeners = new Set();
+        this.resetListeners = new Set();
 
         // Joystick emulation state
-        // When activeJoystick is 1 or 2, arrow keys control that joystick
-        // When 0, arrow keys work as normal cursor keys
+        // When activeJoystick is 1 or 2, the joystick keys control that
+        // joystick; when 0, the arrow keys work as normal cursor keys.
+        // Gamepads drive either port, whatever the keyboard does.
         this.activeJoystick = 0;
-        this.joystickState = { up: false, down: false, left: false, right: false, fire: false };
+        this.gamepadJoysticks = { 1: {}, 2: {} };
 
         // True while the user is physically holding a PC Shift key.
         this.physicalShift = false;
@@ -237,16 +273,17 @@ export class C64Emulator {
         this.typingQueue = [];
         this.typingTimer = null;
 
-        // VIC-II renderer
-        this.vicRenderer = new VICIIRenderer(this.canvas.width, this.canvas.height);
+        // Reuse the machine's VIC-II renderer rather than allocating a second
+        // 417 KB ImageData; fall back only for lightweight test mocks.
+        this.vicRenderer = this.machine.vic?.renderer || new VICIIRenderer(this.canvas.width, this.canvas.height);
 
         // Audio driver (initialized when started)
         this.audioContext = null;
         this.audioProcessor = null;
+        this.useWorklet = false;
 
-        // The emulation loop is the audio producer and the Web Audio callback is
-        // the consumer, so samples pass between them through a ring buffer. One
-        // PAL frame is ~882 samples at 44.1kHz; 8192 gives ~9 frames of slack.
+        // Ring buffer used by the ScriptProcessorNode fallback; AudioWorkletNode
+        // runs an equivalent ring buffer on the audio rendering thread.
         this.audioRing = new Float32Array(AUDIO_RING_SIZE);
         this.ringWrite = 0;
         this.ringRead = 0;
@@ -256,6 +293,7 @@ export class C64Emulator {
 
     reset({ keepCartridge = false } = {}) {
         this.fastBoot = false;
+        this.takenOver = false;
         this.cancelTyping();
         this.releaseAllKeys();
         this.beginBasicBoot(keepCartridge
@@ -266,10 +304,23 @@ export class C64Emulator {
         this.ringWrite = 0;
         this.ringRead = 0;
         this.lastSample = 0;
+        if (this.useWorklet && this.audioProcessor?.port) {
+            this.audioProcessor.port.postMessage({ type: 'clear' });
+        }
         this.timeAccumulator = 0;
         this.lastTime = performance.now();
         this.resume();
         this.onReset?.();
+        for (const listener of this.resetListeners) listener(this);
+    }
+
+    //
+    // Call listener(emulator) after every reset, whoever asked for it.
+    // @returns {Function} Unsubscribe
+    //
+    onMachineReset(listener) {
+        this.resetListeners.add(listener);
+        return () => this.resetListeners.delete(listener);
     }
 
     //
@@ -330,9 +381,10 @@ export class C64Emulator {
         this.running = true;
         const generation = ++this.runGeneration;
 
-        // Initialize audio if enabled
+        // Initialize audio if enabled without blocking the visual loop if the
+        // browser suspends autoplay before a user gesture.
         if (this.audioEnabled) {
-            await this.initAudio();
+            await this.initAudio({ fromUserGesture: false });
         }
         if (!this.running || generation !== this.runGeneration) return;
 
@@ -342,9 +394,10 @@ export class C64Emulator {
     }
 
     //
-    // Initialize Web Audio API for sound output
+    // Initialize Web Audio API for sound output (AudioWorklet with
+    // ScriptProcessorNode fallback).
     //
-    async initAudio() {
+    async initAudio({ fromUserGesture = true } = {}) {
         const generation = ++this.audioGeneration;
         try {
             this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
@@ -373,21 +426,42 @@ export class C64Emulator {
                 this.frameSamples = new Int16Array(frameSamples);
             }
 
-            // Create a ScriptProcessorNode for audio generation
-            // Note: This is deprecated but widely supported. AudioWorklet requires more setup.
-            const bufferSize = 2048;
-            this.audioProcessor = this.audioContext.createScriptProcessor(bufferSize, 0, 1);
+            let workletReady = false;
+            if (this.audioContext.audioWorklet && typeof AudioWorkletNode === 'function') {
+                try {
+                    await this.audioContext.audioWorklet.addModule(this.workletUrl);
+                    if (generation !== this.audioGeneration || !this.audioContext) return false;
+                    const node = new AudioWorkletNode(this.audioContext, 'c64-audio-worklet');
+                    node.connect(this.audioContext.destination);
+                    this.audioProcessor = node;
+                    this.useWorklet = true;
+                    workletReady = true;
+                } catch (workletError) {
+                    if (generation !== this.audioGeneration || !this.audioContext) return false;
+                    console.warn('AudioWorklet unavailable, falling back to ScriptProcessor:', workletError);
+                }
+            }
 
-            this.audioProcessor.onaudioprocess = (event) => {
-                this.drainAudio(event.outputBuffer.getChannelData(0));
-            };
+            if (!workletReady) {
+                const bufferSize = 2048;
+                this.audioProcessor = this.audioContext.createScriptProcessor(bufferSize, 0, 1);
+                this.audioProcessor.onaudioprocess = (event) => {
+                    this.drainAudio(event.outputBuffer.getChannelData(0));
+                };
+                this.audioProcessor.connect(this.audioContext.destination);
+                this.useWorklet = false;
+            }
 
-            this.audioProcessor.connect(this.audioContext.destination);
             // Modern browsers start the AudioContext in 'suspended' state until
-            // explicitly resumed; enableAudio() is invoked from a user gesture
-            // so this is allowed.
+            // explicitly resumed. Await only on a user gesture; during initial
+            // auto-start, kick off resume without stalling the video loop.
             if (this.audioContext.state === 'suspended') {
-                await this.audioContext.resume();
+                const resuming = this.audioContext.resume();
+                if (fromUserGesture) {
+                    await resuming;
+                } else {
+                    resuming.catch(() => {});
+                }
             }
             return generation === this.audioGeneration;
         } catch (e) {
@@ -402,7 +476,7 @@ export class C64Emulator {
     }
 
     //
-    // Copy one emulated frame's SID output into the ring buffer.
+    // Copy one emulated frame's SID output into the audio buffer.
     // Audio produced while the ring is full is dropped rather than allowed to
     // overwrite samples the audio thread has not played yet.
     // @private
@@ -410,6 +484,19 @@ export class C64Emulator {
     pushFrameAudio() {
         const count = this.machine.audioSamplesGenerated;
         if (count <= 0) return;
+
+        if (this.useWorklet && this.audioProcessor?.port) {
+            const floatSamples = new Float32Array(count);
+            const src = this.frameSamples;
+            for (let i = 0; i < count; i++) {
+                floatSamples[i] = src[i] / 32768;
+            }
+            this.audioProcessor.port.postMessage(
+                { type: 'samples', buffer: floatSamples.buffer },
+                [floatSamples.buffer]
+            );
+            return;
+        }
 
         const free = AUDIO_RING_SIZE - (this.ringWrite - this.ringRead);
         const toCopy = Math.min(count, free);
@@ -460,6 +547,7 @@ export class C64Emulator {
         }
         this.cancelTyping();
         this.releaseAllKeys();
+        this.disableKeyboard();
         for (const waiter of this.bootWaiters.splice(0)) {
             waiter.reject(new Error('Emulation stopped before BASIC was ready.'));
         }
@@ -473,10 +561,17 @@ export class C64Emulator {
     teardownAudio() {
         this.audioGeneration++;
         if (this.audioProcessor) {
-            this.audioProcessor.onaudioprocess = null;
-            this.audioProcessor.disconnect();
+            if (this.audioProcessor.port) {
+                this.audioProcessor.port.onmessage = null;
+                this.audioProcessor.port.close?.();
+            }
+            if ('onaudioprocess' in this.audioProcessor) {
+                this.audioProcessor.onaudioprocess = null;
+            }
+            try { this.audioProcessor.disconnect(); } catch {}
             this.audioProcessor = null;
         }
+        this.useWorklet = false;
         if (this.audioContext) {
             if (this.audioContext.state !== 'closed') {
                 this.audioContext.close().catch(error => {
@@ -496,6 +591,7 @@ export class C64Emulator {
     //
     pause() {
         this.paused = true;
+        this._needsRender = true;
         this.notifyStateChange();
     }
 
@@ -608,28 +704,35 @@ export class C64Emulator {
         // Cap dt to prevent spiral of death if tab is backgrounded
         if (dt > 100) dt = 100;
 
-        // If paused (debug stepping mode), don't run frames but keep loop alive
+        // If paused (debug stepping mode), render once on pause/step instead
+        // of re-blitting 417 KB at 60 FPS while nothing changes.
         if (this.paused) {
-            // Just render the current state and continue the loop
-            this.render();
-            this.animationId = requestAnimationFrame(() => this.loop());
+            if (this._needsRender) {
+                this._needsRender = false;
+                this.render();
+            }
+            this.animationId = requestAnimationFrame(this._loopBound);
             return;
         }
 
         let framesRun = 0;
-        if (this.turbo || (this.fastBoot && !this.basicReady && !this.bootError)) {
+        const warping = this.turbo
+            || (this.fastBoot && !this.basicReady && !this.bootError)
+            || !!this.autoWarp?.();
+        if (warping) {
             const deadline = now + TURBO_BUDGET_MS;
             do {
-                this.runOneFrame();
+                this.runOneFrame(true);
                 framesRun++;
             } while (framesRun < TURBO_MAX_FRAMES && performance.now() < deadline);
             this.timeAccumulator = 0;
         } else {
             this.timeAccumulator += dt;
-            const frameTime = 1000 / PAL_FRAME_RATE;
+            // PAL runs 50.125 frames a second, NTSC 59.826.
+            const frameTime = 1000 / (this.machine.frameRate ?? PAL_FRAME_RATE);
 
             while (this.timeAccumulator >= frameTime) {
-                this.runOneFrame();
+                this.runOneFrame(false);
                 this.timeAccumulator -= frameTime;
                 framesRun++;
 
@@ -663,20 +766,21 @@ export class C64Emulator {
             this.updateShiftKey();
         }
         if (framesRun > 0 && this.pendingJoystickReleases.length > 0) {
-            const released = this.pendingJoystickReleases.splice(0);
-            for (const held of released) this.updateJoystickKey(held.key);
+            this.pendingJoystickReleases.length = 0;
+            this.refreshJoystick(this.activeJoystick);
         }
 
-        this.animationId = requestAnimationFrame(() => this.loop());
+        this.animationId = requestAnimationFrame(this._loopBound);
     }
 
     //
     // Run one emulated frame, feeding its SID output to Web Audio when sound
-    // is on. Nothing else may clock the SID (see machine.runFrame).
+    // is on (skipped while warping, when excess audio would just be dropped).
+    // Nothing else may clock the SID (see machine.runFrame).
     // @private
     //
-    runOneFrame() {
-        if (this.audioEnabled && this.audioProcessor) {
+    runOneFrame(warping = false) {
+        if (!warping && this.audioEnabled && this.audioProcessor) {
             this.machine.runFrame(this.frameSamples);
             this.pushFrameAudio();
         } else {
@@ -690,13 +794,38 @@ export class C64Emulator {
         this.vicRenderer.render(this.ctx, this.machine.vic);
     }
 
+    // Non-destructively redraw the canvas from current VIC registers and RAM
+    // (used when single-stepping so writes like STA $D020 appear immediately).
+    renderLive() {
+        if (typeof this.vicRenderer.renderSnapshot === 'function' && this.machine.io) {
+            this.vicRenderer.renderSnapshot(this.ctx, this.machine);
+        } else {
+            this.render();
+        }
+    }
+
     enableKeyboard() {
         if (this.keyboardEnabled) return;
         this.keyboardEnabled = true;
-        document.addEventListener('keydown', event => this.handleKeyPress(event));
-        document.addEventListener('keyup', event => this.handleKeyRelease(event));
-        this.canvas.addEventListener('blur', () => this.releaseAllKeys());
-        window.addEventListener('blur', () => this.releaseAllKeys());
+        const onKeyDown = event => this.handleKeyPress(event);
+        const onKeyUp = event => this.handleKeyRelease(event);
+        const onBlur = () => this.releaseAllKeys();
+        this._keyboardListeners = { onKeyDown, onKeyUp, onBlur };
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('keyup', onKeyUp);
+        this.canvas.addEventListener('blur', onBlur);
+        window.addEventListener('blur', onBlur);
+    }
+
+    disableKeyboard() {
+        if (!this.keyboardEnabled || !this._keyboardListeners) return;
+        const { onKeyDown, onKeyUp, onBlur } = this._keyboardListeners;
+        document.removeEventListener?.('keydown', onKeyDown);
+        document.removeEventListener?.('keyup', onKeyUp);
+        this.canvas.removeEventListener?.('blur', onBlur);
+        window.removeEventListener?.('blur', onBlur);
+        this._keyboardListeners = null;
+        this.keyboardEnabled = false;
     }
 
     handleKeyPress(e) {
@@ -709,17 +838,24 @@ export class C64Emulator {
 
         // event.key can change between keydown and keyup when Shift is released.
         const keyId = e.code || e.key;
-        // If joystick mode is active, handle arrow keys and space as joystick
+        // In joystick mode the joystick keys move the stick instead.
         if (this.activeJoystick > 0) {
-            const k = e.key;
-            if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' || k === ' ') {
+            const buttons = JOYSTICK_CODES[e.code] ?? JOYSTICK_KEYS[e.key];
+            if (buttons) {
                 if (!this.heldJoystickKeys.has(keyId)) {
-                    this.heldJoystickKeys.set(keyId, { key: k, frame: this.frame });
+                    this.heldJoystickKeys.set(keyId, { buttons, frame: this.frame });
+                    this.refreshJoystick(this.activeJoystick);
                 }
-                this.handleJoystickKey(k, true);
                 e.preventDefault();
                 return;
             }
+        }
+
+        // RESTORE is not in the keyboard matrix: it pulls the NMI line.
+        if (e.key === 'PageUp') {
+            if (!e.repeat) this.machine.pressRestore?.();
+            e.preventDefault();
+            return;
         }
 
         if (e.key === 'Shift') {
@@ -752,11 +888,8 @@ export class C64Emulator {
         const joystickKey = this.heldJoystickKeys.get(keyId);
         if (joystickKey) {
             this.heldJoystickKeys.delete(keyId);
-            if (joystickKey.frame === this.frame) {
-                this.pendingJoystickReleases.push(joystickKey);
-            } else {
-                this.updateJoystickKey(joystickKey.key);
-            }
+            if (joystickKey.frame === this.frame) this.pendingJoystickReleases.push(joystickKey);
+            this.refreshJoystick(this.activeJoystick);
             e.preventDefault();
             return;
         }
@@ -820,38 +953,62 @@ export class C64Emulator {
         this.pendingJoystickReleases.length = 0;
         this.pendingReleases.length = 0;
         this.physicalShift = false;
-        if (this.activeJoystick > 0) {
-            for (const button of Object.keys(this.joystickState)) {
-                this.joystickState[button] = false;
-                this.machine.setJoystickButton(this.activeJoystick, button, false);
-            }
+        this.refreshJoystick(1);
+        this.refreshJoystick(2);
+    }
+
+    //
+    // Show a port the stick the C64 should see: the keyboard's, when it is
+    // the active joystick, combined with a gamepad's. Releases awaiting their
+    // frame still count, as for keys.
+    // @param {number} port - 1 or 2 (0 does nothing)
+    //
+    refreshJoystick(port) {
+        if (port !== 1 && port !== 2) return;
+        const keys = port === this.activeJoystick
+            ? [...this.heldJoystickKeys.values(), ...this.pendingJoystickReleases] : [];
+        const pad = this.gamepadJoysticks[port];
+        for (const button of JOYSTICK_BUTTONS) {
+            const pressed = pad[button] === true || keys.some(held => held.buttons.includes(button));
+            this.machine.setJoystickButton(port, button, pressed);
         }
     }
 
     //
-    // Handle a joystick key press/release
-    // @param {string} key - Key name ('ArrowUp', 'ArrowDown', etc. or ' ')
-    // @param {boolean} pressed - True if pressed, false if released
+    // A gamepad's stick and fire buttons, as a joystick in a port.
+    // @param {number} port - 1 or 2
+    // @param {{up, down, left, right, fire}} state
     //
-    handleJoystickKey(key, pressed) {
-        let button = null;
-        switch (key) {
-            case 'ArrowUp': button = 'up'; break;
-            case 'ArrowDown': button = 'down'; break;
-            case 'ArrowLeft': button = 'left'; break;
-            case 'ArrowRight': button = 'right'; break;
-            case ' ': button = 'fire'; break;
-        }
-        if (button) {
-            this.joystickState[button] = pressed;
-            this.machine.setJoystickButton(this.activeJoystick, button, pressed);
-        }
+    setGamepadJoystick(port, state) {
+        if (port !== 1 && port !== 2) return;
+        this.gamepadJoysticks[port] = { ...state };
+        this.refreshJoystick(port);
     }
 
-    updateJoystickKey(key) {
-        const down = [...this.heldJoystickKeys.values(), ...this.pendingJoystickReleases]
-            .some(held => held.key === key);
-        this.handleJoystickKey(key, down);
+    //
+    // Press or release a key for the visitor (the on-screen key strip, a
+    // gamepad button). It shares the PC keyboard's bookkeeping, so the same
+    // SHIFT resolution and frame-deferred release apply.
+    // @param {string} name - A VIRTUAL_KEYS name such as 'RUNSTOP' or 'F1'
+    // @param {boolean} pressed
+    //
+    pressVirtualKey(name, pressed) {
+        const key = VIRTUAL_KEYS[name];
+        if (!key) return;
+        const id = `virtual:${name}`;
+        if (pressed) {
+            if (this.heldKeys.has(id)) return;
+            const [row, col, shift] = key;
+            this.heldKeys.set(id, { row, col, shift, frame: this.frame });
+            this.machine.setKey(row, col, true);
+        } else {
+            const held = this.heldKeys.get(id);
+            if (!held) return;
+            this.heldKeys.delete(id);
+            if (held.frame === this.frame) this.pendingReleases.push(held);
+            else this.updateMatrixKey(held.row, held.col);
+        }
+        this.updateShiftKey();
     }
 
     //
@@ -861,21 +1018,6 @@ export class C64Emulator {
     setActiveJoystick(port) {
         this.releaseAllKeys();
         this.activeJoystick = port;
-    }
-
-    //
-    // Toggle joystick mode for a specific port
-    // @param {number} port - Joystick port (1 or 2)
-    // @returns {boolean} True if joystick is now active, false if disabled
-    //
-    toggleJoystick(port) {
-        if (this.activeJoystick === port) {
-            this.setActiveJoystick(0);
-            return false;
-        } else {
-            this.setActiveJoystick(port);
-            return true;
-        }
     }
 
     //
@@ -916,16 +1058,36 @@ export class C64Emulator {
     }
 
     snapshot() {
+        const machine = this.machine;
+        const cpu = machine.cpu;
+        const vic = machine.vic;
         return {
-            ram: Array.from(this.machine.ram),
+            ram: Array.from(machine.ram),
+            io: machine.io ? Array.from(machine.io) : null,
             cpu: {
-                A: this.machine.cpu.A,
-                X: this.machine.cpu.X,
-                Y: this.machine.cpu.Y,
-                SP: this.machine.cpu.SP,
-                PC: this.machine.cpu.PC,
-                P: this.machine.cpu.P
+                A: cpu.A,
+                X: cpu.X,
+                Y: cpu.Y,
+                SP: cpu.SP,
+                PC: cpu.PC,
+                P: cpu.P,
+                cycles: cpu.cycles,
+                halted: cpu.halted,
+                irqPending: cpu.irqPending,
+                nmiPending: cpu.nmiPending,
+                irqDelay: cpu.irqDelay
             },
+            vic: vic ? {
+                rasterCompare: vic.rasterCompare,
+                irqEnable: vic.irqEnable,
+                irqStatus: vic.irqStatus,
+                rasterCycle: vic.rasterCycle,
+                lastRasterLine: vic.lastRasterLine,
+                drawnLine: vic.drawnLine,
+                badLineStunned: vic.badLineStunned
+            } : null,
+            cia1: machine.cia1 ? { ...machine.cia1 } : null,
+            cia2: machine.cia2 ? { ...machine.cia2 } : null,
             frame: this.frame
         };
     }
@@ -933,78 +1095,38 @@ export class C64Emulator {
     restore(state) {
         if (!state || !state.ram || !state.cpu) return;
         try {
+            const machine = this.machine;
             const r = state.ram;
             if (r.length === 65536) {
-                this.machine.ram.set(r);
+                machine.ram.set(r);
+            }
+            if (state.io && machine.io && state.io.length === machine.io.length) {
+                machine.io.set(state.io);
             }
             // Handle both old and new property names
-            this.machine.cpu.A = state.cpu.A ?? state.cpu.a ?? 0;
-            this.machine.cpu.X = state.cpu.X ?? state.cpu.x ?? 0;
-            this.machine.cpu.Y = state.cpu.Y ?? state.cpu.y ?? 0;
-            this.machine.cpu.SP = state.cpu.SP ?? state.cpu.sp ?? 0xff;
-            this.machine.cpu.PC = state.cpu.PC ?? state.cpu.pc ?? 0;
-            this.machine.cpu.P = state.cpu.P ?? state.cpu.status ?? 0x24;
+            const cpu = machine.cpu;
+            cpu.A = state.cpu.A ?? state.cpu.a ?? 0;
+            cpu.X = state.cpu.X ?? state.cpu.x ?? 0;
+            cpu.Y = state.cpu.Y ?? state.cpu.y ?? 0;
+            cpu.SP = state.cpu.SP ?? state.cpu.sp ?? 0xff;
+            cpu.PC = state.cpu.PC ?? state.cpu.pc ?? 0;
+            cpu.P = state.cpu.P ?? state.cpu.status ?? 0x24;
+            if (state.cpu.cycles !== undefined) cpu.cycles = state.cpu.cycles;
+            if (state.cpu.halted !== undefined) cpu.halted = state.cpu.halted;
+            if (state.cpu.irqPending !== undefined) cpu.irqPending = state.cpu.irqPending;
+            if (state.cpu.nmiPending !== undefined) cpu.nmiPending = state.cpu.nmiPending;
+            if (state.cpu.irqDelay !== undefined) cpu.irqDelay = state.cpu.irqDelay;
+            if (state.vic && machine.vic) {
+                Object.assign(machine.vic, state.vic);
+            }
+            if (state.cia1 && machine.cia1) Object.assign(machine.cia1, state.cia1);
+            if (state.cia2 && machine.cia2) Object.assign(machine.cia2, state.cia2);
+            machine.updateMemoryMap?.();
             this.frame = state.frame || 0;
+            this._needsRender = true;
         } catch (e) {
             console.warn('Failed to restore C64 state', e);
         }
-    }
-
-    //
-    // Enable drag-and-drop of PRG files onto the emulator canvas
-    //
-    // PRG files are loaded after startup; CRT files reset into the cartridge.
-    //
-    enableDragAndDrop() {
-        const canvas = this.canvas;
-
-        // Prevent default drag behaviors
-        canvas.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            canvas.classList.add('drag-over');
-        });
-
-        canvas.addEventListener('dragleave', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            canvas.classList.remove('drag-over');
-        });
-
-        canvas.addEventListener('drop', async (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            canvas.classList.remove('drag-over');
-
-            const files = e.dataTransfer.files;
-            if (files.length === 0) return;
-
-            const file = files[0];
-            const name = file.name.toLowerCase();
-
-            try {
-                if (!name.endsWith('.prg') && !name.endsWith('.crt')) {
-                    throw new Error('Unsupported file type. Choose a .prg or .crt file.');
-                }
-                const arrayBuffer = await file.arrayBuffer();
-                const data = new Uint8Array(arrayBuffer);
-
-                let message = `Loaded ${file.name}.`;
-                if (name.endsWith('.prg')) {
-                    const program = await this.loadPrgFile(data, file.name);
-                    message = program.basic
-                        ? `Loaded ${file.name} and typed RUN.`
-                        : `Loaded ${file.name} at $${program.loadAddress.toString(16).toUpperCase()}. ` +
-                          `Type SYS ${program.loadAddress} to start it.`;
-                } else {
-                    this.loadCrtFile(data, file.name);
-                }
-                if (this.statusElement) this.statusElement.textContent = message;
-            } catch (err) {
-                console.error('Failed to load file:', err);
-                if (this.statusElement) this.statusElement.textContent = `Could not load file: ${err.message}`;
-            }
-        });
     }
 
     //
@@ -1043,24 +1165,8 @@ export class C64Emulator {
     // @param {Uint8Array} data - The CRT file data
     // @param {string} [filename] - Optional filename for logging
     //
-    loadCrtFile(data, filename = 'cartridge.crt') {
+    loadCrtFile(data, _filename = 'cartridge.crt') {
         this.machine.loadCrt(data);
         this.reset({ keepCartridge: true });
     }
-}
-
-// Session persistence helpers
-if (typeof window !== 'undefined') {
-    function saveState() {
-        if (window.c64Emu && typeof window.c64Emu.snapshot === 'function') {
-            try {
-                const snap = window.c64Emu.snapshot();
-                sessionStorage.setItem('c64State', JSON.stringify(snap));
-            } catch (e) {
-                // ignore
-            }
-        }
-    }
-    window.addEventListener('beforeunload', saveState);
-    window.addEventListener('pagehide', saveState);
 }

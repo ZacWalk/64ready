@@ -1,0 +1,341 @@
+{% extends "base.html" %}
+{#
+    The emulator: one Commodore 64 that keeps running while the visitor moves
+    between four modes. The mode is named in the address's fragment (#asm),
+    read before the first paint, and shown with CSS from data-mode, so
+    switching never reloads the page or the machine.
+    lab/emulator-page.js wires it up; each mode's controller lives in lab/.
+#}
+
+{% block title %}{{ page_title }}{% endblock %}
+{% block description %}{{ page_description }}{% endblock %}
+{% block heading %}{{ page_heading }}{% endblock %}
+
+{% macro sample_options(groups) %}
+{% for category, items in groups %}
+<optgroup label="{{ category }}">
+    {% for example in items %}<option value="{{ example.id }}">{{ example.title }}</option>
+    {% endfor %}
+</optgroup>
+{% endfor %}
+{% endmacro %}
+
+{% set tile_colours = ['green', 'orange', 'light-blue', 'purple', 'red', 'cyan', 'yellow'] %}
+
+{% block content %}
+<div class="emulator" id="emulator" data-mode="{{ initial_mode }}"
+     data-basic-base="{{ url_for('static', filename='basic/') }}"
+     data-asm-base="{{ url_for('static', filename='assembly/') }}"
+     data-games-base="{{ url_for('static', filename='games/') }}"
+     data-demo-disk="{{ url_for('static', filename='disks/64ready.d64', v=ASSET_VERSION) }}"
+     data-address-help="{{ url_for('static', filename='js/lab/address-help.json', v=ASSET_VERSION) }}">
+    <script type="application/json" id="emulatorLibraries">{{ libraries | tojson }}</script>
+
+    <!-- The machine: always here, whatever the mode -->
+    <section class="emu-machine" id="lab-screen" tabindex="-1" aria-label="The Commodore 64">
+        <div class="screen-header">
+            <p class="screen-title"><span class="power-led" aria-hidden="true"></span>COMMODORE 64
+                <span class="drive-badge" id="driveBadge" hidden title="Disk drive 8"><span class="drive-led" aria-hidden="true"></span>DRIVE 8</span></p>
+            <div class="screen-toolbar" id="screenToolbar" role="toolbar" aria-label="Screen">
+                <button type="button" data-screen-action="pause" aria-pressed="false"
+                        title="Freeze the C64 without losing anything in memory">Pause</button>
+                <button type="button" data-screen-action="turbo" aria-pressed="false"
+                        title="Run as fast as your computer allows">Turbo</button>
+                <button type="button" data-screen-action="crt" aria-pressed="false"
+                        title="Show the picture like an old TV">CRT</button>
+                <button type="button" data-screen-action="snapshot"
+                        title="Save a picture of the screen">Snapshot</button>
+                <button type="button" data-screen-action="cinema" aria-pressed="false"
+                        title="Make the screen as big as the window, with the panel below it">Cinema</button>
+                <button type="button" data-screen-action="fullscreen" aria-pressed="false"
+                        title="Fill your screen with the C64">Full screen</button>
+            </div>
+        </div>
+        <div class="screen-frame" id="screenFrame" data-monitor="basic">
+            <script src="{{ url_for('static', filename='js/lab/emulator-boot.js', v=ASSET_VERSION) }}"></script>
+            {# The stage is the 4:3 picture; the frame is what goes full screen. #}
+            <div class="screen-stage">
+                <canvas id="screen" width="384" height="272" tabindex="0"
+                        aria-label="Commodore 64 screen. Focus it and type to use the C64 keyboard, or paste text with Ctrl+V. Drop a disk, program or cartridge here to run it."></canvas>
+                <button type="button" class="screen-hint" id="screenHint" hidden>Click here to type on the C64</button>
+                <div class="screen-drop" aria-hidden="true">Drop to insert and run</div>
+            </div>
+            <div class="fs-topbar" aria-label="Full screen">
+                <span class="fs-title"><span class="power-led" aria-hidden="true"></span>COMMODORE 64</span>
+                <div class="fs-actions">
+                    <button type="button" class="fs-toggle-panel" data-screen-action="toggle-fs-panel"
+                            aria-expanded="true" title="Hide monitor and centre the C64 screen">Hide monitor</button>
+                    <button type="button" class="fs-close" data-screen-action="exit-fullscreen"
+                            aria-label="Close full screen" title="Close full screen (or hold Esc)">✕ Close</button>
+                </div>
+            </div>
+            <div class="screen-deck" id="screenDeck">
+                <div class="deck-row">
+                    <div class="deck-group key-target" role="group" aria-label="Your keyboard types into">
+                        <span class="deck-label">Keys</span>
+                        <button type="button" data-key-target="c64" aria-pressed="false"
+                                title="Type on the C64 (click the screen)">C64</button>
+                        <button type="button" data-key-target="editor" aria-pressed="false"
+                                title="Type in the editor (Esc in the editor comes back here)">Editor</button>
+                    </div>
+                    <div class="deck-group joystick-select" role="group" aria-label="Joystick">
+                        <span class="deck-label">Joystick</span>
+                        <button type="button" data-joystick="0" aria-pressed="true"
+                                title="Arrow keys move the C64's cursor">Off</button>
+                        <button type="button" data-joystick="1" aria-pressed="false"
+                                title="Arrow keys or the number pad are joystick 1; Space fires">Port 1</button>
+                        <button type="button" data-joystick="2" aria-pressed="false"
+                                title="Arrow keys or the number pad are joystick 2; Space fires">Port 2</button>
+                    </div>
+                    <div class="deck-group">
+                        <button type="button" id="muteBtn" class="mute-btn muted" aria-pressed="false">🔇 MUTED</button>
+                        <button type="button" class="reset-btn" id="resetBtn"
+                                title="Switch the C64 off and on again (a cartridge stays in)">RESET</button>
+                    </div>
+                </div>
+                <div class="key-strip" role="group" aria-label="C64 keys">
+                    <button type="button" data-c64-key="RUNSTOP" title="RUN/STOP (Esc)">RUN/STOP</button>
+                    <button type="button" data-c64-key="RESTORE" title="RESTORE (Page Up)">RESTORE</button>
+                    <button type="button" data-c64-key="STOP_RESTORE"
+                            title="RUN/STOP and RESTORE together: most programs stop and give you READY.">STOP+RESTORE</button>
+                    <button type="button" data-c64-key="F1" title="F1 (Shift: F2)">F1</button>
+                    <button type="button" data-c64-key="F3" title="F3 (Shift: F4)">F3</button>
+                    <button type="button" data-c64-key="F5" title="F5 (Shift: F6)">F5</button>
+                    <button type="button" data-c64-key="F7" title="F7 (Shift: F8)">F7</button>
+                    <button type="button" data-c64-key="SPACE" title="SPACE">SPACE</button>
+                    <button type="button" data-c64-key="RETURN" title="RETURN (Enter)">RETURN</button>
+                    <button type="button" data-c64-key="CBM" title="The Commodore key, C= (Alt)">C=</button>
+                </div>
+                <p class="deck-hint" id="inputHint" aria-live="polite"></p>
+            </div>
+            <p id="emulator-status" class="c64-status" role="status"></p>
+
+            <!-- Unified, mode-responsive monitor under the screen (and beside it in widescreen full screen) -->
+            <section class="monitor-dock" id="monitorDock" aria-label="Monitor">
+                <header class="monitor-bar">
+                    <span class="monitor-bar-title">Monitor</span>
+                    <div class="monitor-tabs" role="tablist" aria-label="Monitor view">
+                        <button type="button" role="tab" id="mon-tab-off" aria-controls="mon-pane-off"
+                                data-monitor-tab="off" aria-selected="false"
+                                title="Hide the monitor to keep the focus on the screen">Off</button>
+                        <button type="button" role="tab" id="mon-tab-basic" aria-controls="mon-pane-basic"
+                                data-monitor-tab="basic" aria-selected="true"
+                                title="Live BASIC line, hot lines, variables and memory layout">BASIC</button>
+                        <button type="button" role="tab" id="mon-tab-cpu" aria-controls="mon-pane-cpu"
+                                data-monitor-tab="cpu" aria-selected="false"
+                                title="Live 6510 registers, flags, disassembly and memory dump">6510 &amp; Memory</button>
+                        <button type="button" role="tab" id="mon-tab-screen" aria-controls="mon-pane-screen"
+                                data-monitor-tab="screen" aria-selected="false"
+                                title="Point at the screen to see character codes, POKEs and sprite coordinates">Screen</button>
+                    </div>
+                </header>
+                <div class="monitor-panes">
+                    <div class="monitor-pane" id="mon-pane-basic" role="tabpanel" aria-labelledby="mon-tab-basic" data-monitor-pane="basic">
+                        <details class="program-view" id="programView" open></details>
+                    </div>
+                    <div class="monitor-pane" id="mon-pane-cpu" role="tabpanel" aria-labelledby="mon-tab-cpu" data-monitor-pane="cpu">
+                        <details class="monitor" id="monitor" open>
+                            <summary>6510 &amp; Memory <span class="monitor-hint">registers and memory, live</span></summary>
+                            <div class="register-display" id="registerDisplay">
+                                <div class="cpu-registers">
+                                    <div class="cpu-reg" title="Program Counter: the address of the next instruction">
+                                        <span class="reg-label">PC</span><span id="regPC" class="reg-value">$0800</span>
+                                    </div>
+                                    <div class="cpu-reg" title="Accumulator: where arithmetic and logic happen">
+                                        <span class="reg-label">A</span><span id="regA" class="reg-value">$00</span>
+                                        <span id="regA-dec" class="reg-alt">0</span><span id="regA-bin" class="reg-bits">%00000000</span>
+                                    </div>
+                                    <div class="cpu-reg" title="X index register: counters and offsets">
+                                        <span class="reg-label">X</span><span id="regX" class="reg-value">$00</span>
+                                        <span id="regX-dec" class="reg-alt">0</span><span id="regX-bin" class="reg-bits">%00000000</span>
+                                    </div>
+                                    <div class="cpu-reg" title="Y index register: counters and offsets">
+                                        <span class="reg-label">Y</span><span id="regY" class="reg-value">$00</span>
+                                        <span id="regY-dec" class="reg-alt">0</span><span id="regY-bin" class="reg-bits">%00000000</span>
+                                    </div>
+                                    <div class="cpu-reg" title="Stack Pointer: the next free stack byte is $0100 + SP">
+                                        <span class="reg-label">SP</span><span id="regSP" class="reg-value">$FF</span>
+                                        <span id="regSP-depth" class="reg-alt"></span>
+                                    </div>
+                                </div>
+                                <div class="register-row flags-row">
+                                    <span class="reg-label">Flags:</span>
+                                    <span id="flagN" class="flag-bit" title="N, Negative: bit 7 of the last result">N</span>
+                                    <span id="flagV" class="flag-bit" title="V, Overflow: a signed result did not fit">V</span>
+                                    <span class="flag-bit dim" title="Unused, always 1">-</span>
+                                    <span id="flagB" class="flag-bit" title="B, Break: only seen in the copy of the flags that BRK pushes">B</span>
+                                    <span id="flagD" class="flag-bit" title="D, Decimal: ADC and SBC work in BCD">D</span>
+                                    <span id="flagI" class="flag-bit" title="I, Interrupt disable: IRQs wait while set">I</span>
+                                    <span id="flagZ" class="flag-bit" title="Z, Zero: the last result was 0">Z</span>
+                                    <span id="flagC" class="flag-bit" title="C, Carry: from additions, shifts and compares">C</span>
+                                </div>
+                                <div class="register-row source-row">
+                                    <span class="reg-label">Next:</span>
+                                    <span id="sourceLine" class="source-line">-</span>
+                                </div>
+                                <div class="register-row cycles-row">
+                                    <span class="reg-label">Cycles:</span>
+                                    <span id="cycleCount" class="cycle-count" title="CPU cycles since the program started; about a million per second">0</span>
+                                    <span id="lastStep" class="reg-alt"></span>
+                                </div>
+                            </div>
+
+                            <!-- Live memory, read with machine.peek() so it never disturbs the program -->
+                            <div class="memory-viewer" id="memoryViewer">
+                                <div class="memory-viewer-bar">
+                                    <label class="memory-label">MEMORY
+                                        <input class="memory-address" type="text" value="$C000" size="7" spellcheck="false"
+                                               aria-label="Address to show: hex like $C000, decimal, or a label from your program">
+                                    </label>
+                                    <button type="button" data-step="-64" title="Previous 64 bytes" aria-label="Previous 64 bytes">◀</button>
+                                    <button type="button" data-step="64" title="Next 64 bytes" aria-label="Next 64 bytes">▶</button>
+                                    <button type="button" data-goto="program" title="The program you ran last">Program</button>
+                                    <button type="button" data-goto="0" title="$0000-$00FF: fast zero-page variables">Zero page</button>
+                                    <button type="button" data-goto="448" title="The top of the stack, $01C0-$01FF">Stack</button>
+                                    <button type="button" data-goto="1024" title="Screen memory at $0400">Screen</button>
+                                    <button type="button" data-goto="53248" title="VIC-II registers at $D000">VIC-II</button>
+                                </div>
+                                <div class="memory-dump"></div>
+                                <p class="memory-legend">
+                                    <span class="memory-byte pc">PC</span> next instruction
+                                    <span class="memory-byte changed">00</span> just changed
+                                    <span class="memory-byte stack">00</span> on the stack
+                                </p>
+                            </div>
+                        </details>
+                    </div>
+                    <div class="monitor-pane" id="mon-pane-screen" role="tabpanel" aria-labelledby="mon-tab-screen" data-monitor-pane="screen">
+                        <div class="screen-inspector" id="screenInspector"></div>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </section>
+
+    <!-- The modes -->
+    <section class="emu-panel" id="lab-editor" tabindex="-1" aria-label="Emulator modes">
+        <nav class="mode-bar" role="tablist" aria-label="Emulator mode">
+            <a role="tab" href="#basic" id="tab-basic" aria-controls="mode-basic" data-mode-tab="basic"
+               title="Write and run BASIC, with lessons and samples">BASIC</a>
+            <a role="tab" href="#asm" id="tab-asm" aria-controls="mode-asm" data-mode-tab="asm"
+               title="Assemble, run and single-step 6502 machine code">ASSEMBLY</a>
+            <a role="tab" href="#games" id="tab-games" aria-controls="mode-games" data-mode-tab="games"
+               title="Play complete games, then change their source">GAMES</a>
+            <a role="tab" href="#load" id="tab-load" aria-controls="mode-load" data-mode-tab="load"
+               title="Load your own disks, tapes, programs and cartridges">LOAD</a>
+        </nav>
+
+        <div class="mode-view" id="mode-basic" role="tabpanel" aria-labelledby="tab-basic" data-mode-view="basic">
+            <div class="mode-toolbar">
+                <label class="sample-selector"><span class="sample-label">Program</span>
+                    <select id="basicSample">{{ sample_options(grouped.basic) }}</select></label>
+                <div class="type-buttons" role="group" aria-label="Type on the C64">
+                    <button type="button" data-basic-command="RUN" title="Type RUN: start the program in memory">RUN</button>
+                    <button type="button" data-basic-command="LIST" title="Type LIST: show the program in memory">LIST</button>
+                    <button type="button" data-basic-command="STOP" title="Press RUN/STOP to break into a running program">STOP</button>
+                </div>
+            </div>
+            <p class="mode-caption" id="basicCaption">Run loads your listing on a fresh C64. Type RUN on the screen to run it again.</p>
+            <div id="basic-editor" class="mode-editor"></div>
+            <a class="lab-output-link" href="#lab-screen">View C64 screen &uarr;</a>
+        </div>
+
+        <div class="mode-view" id="mode-asm" role="tabpanel" aria-labelledby="tab-asm" data-mode-view="asm">
+            <div class="mode-toolbar">
+                <label class="sample-selector"><span class="sample-label">Program</span>
+                    <select id="asmSample">{{ sample_options(grouped.asm) }}</select></label>
+            </div>
+            <p class="mode-caption" id="asmCaption">Run assembles your code and starts it, as SYS would. Step follows it one instruction at a time.</p>
+            <div id="asm-editor" class="mode-editor"></div>
+            <a class="lab-output-link" href="#lab-screen">View C64 screen &uarr;</a>
+        </div>
+
+        <div class="mode-view" id="mode-games" role="tabpanel" aria-labelledby="tab-games" data-mode-view="games">
+            <ul class="game-shelf" aria-label="Games">
+                {% for game in libraries.games %}
+                <li><button type="button" class="game-tile" data-game="{{ game.id }}"
+                            style="--tile: var(--c64-{{ tile_colours[loop.index0 % tile_colours|length] }})"
+                            title="Play {{ game.title }}: {{ game.summary }}">
+                    <span class="game-tile-title">{{ game.title }}</span>
+                    <span class="game-tile-style">{{ game.style }}</span>
+                </button></li>
+                {% endfor %}
+            </ul>
+            <div class="games-bar">
+                <p class="mode-caption" id="gamesCaption">Choose a game to play it. Its whole source is below: change a setting and press Run to play your version.</p>
+                <a class="games-disk-link"
+                   href="{{ url_for('static', filename='disks/64ready.d64', v=ASSET_VERSION) }}"
+                   download="64ready.d64"
+                   title="Download the 64ready.d64 disk image containing all five games and a menu, ready for a real C64 or emulator">⤓ Download games (.d64)</a>
+            </div>
+            <div id="games-editor" class="mode-editor"></div>
+            <a class="lab-output-link" href="#lab-screen">View C64 screen &uarr;</a>
+        </div>
+
+        <div class="mode-view load-view" id="mode-load" role="tabpanel" aria-labelledby="tab-load" data-mode-view="load">
+            <div class="load-drop" id="loadDrop">
+                <p class="load-drop-title">Insert a disk, tape, program or cartridge</p>
+                <p>Drop a <code>.d64</code>, <code>.t64</code>, <code>.prg</code> or <code>.crt</code> file, or a
+                    <code>.zip</code> of them, here to look inside. Drop it on the screen to run it straight away.</p>
+                <p><button type="button" class="load-open" id="loadOpen">📂 Choose a file…</button></p>
+                <input type="file" id="loadPicker" accept=".d64,.t64,.prg,.p00,.crt,.zip" multiple hidden>
+                <p class="load-privacy">Your files stay in this browser. Nothing is uploaded.</p>
+            </div>
+
+            <section class="media-card drive-card" id="driveCard" hidden aria-labelledby="driveTitle">
+                <header class="media-card-header">
+                    <h3 id="driveTitle"><span class="drive-led" aria-hidden="true"></span>Drive 8</h3>
+                    <div class="media-actions">
+                        <button type="button" data-drive-action="runFirst" class="go"
+                                title="LOAD&quot;*&quot;,8,1 then RUN: what most disks expect">▶ Run first program</button>
+                        <button type="button" data-drive-action="directory"
+                                title="Type LOAD&quot;$&quot;,8 and LIST on the C64">LOAD"$"</button>
+                        <button type="button" data-drive-action="download" title="Download this disk, with anything saved to it">⤓ .d64</button>
+                        <button type="button" data-drive-action="eject" title="Take the disk out">⏏ Eject</button>
+                    </div>
+                </header>
+                <ol class="directory" id="directoryList" aria-label="Files on the disk"></ol>
+                <p class="media-note" id="driveNote"></p>
+            </section>
+
+            <section class="media-card cart-card" id="cartCard" hidden aria-labelledby="cartTitle">
+                <header class="media-card-header">
+                    <h3 id="cartTitle">Cartridge</h3>
+                    <div class="media-actions">
+                        <button type="button" data-cart-action="reset" title="Restart the C64 with the cartridge in">↺ Restart</button>
+                        <button type="button" data-cart-action="eject" title="Take the cartridge out and restart">⏏ Eject</button>
+                    </div>
+                </header>
+                <p class="media-note" id="cartInfo"></p>
+            </section>
+
+            <section class="shelf" aria-labelledby="shelfTitle">
+                <h3 id="shelfTitle">Your shelf</h3>
+                <ul class="shelf-list" id="shelfList"></ul>
+                <p class="media-note" id="shelfNote">Files you open stay here, in this browser, so you can come back to them.</p>
+            </section>
+
+            <section class="machine-settings" aria-labelledby="machineTitle">
+                <h3 id="machineTitle">Machine</h3>
+                <div class="setting-row" role="group" aria-label="Video standard">
+                    <span class="setting-label" title="PAL machines run at 50 frames a second, NTSC at 60. Changing it restarts the C64.">Video</span>
+                    <button type="button" data-video="pal" aria-pressed="true">PAL</button>
+                    <button type="button" data-video="ntsc" aria-pressed="false">NTSC</button>
+                </div>
+                <div class="setting-row" role="group" aria-label="Sound chip">
+                    <span class="setting-label" title="The original SID, or the later one with a cleaner filter">Sound chip</span>
+                    <button type="button" data-sid="6581" aria-pressed="true">6581</button>
+                    <button type="button" data-sid="8580" aria-pressed="false">8580</button>
+                </div>
+                <label class="setting-row"><input type="checkbox" id="warpLoading" checked>
+                    Warp speed while the disk drive works</label>
+            </section>
+            <a class="lab-output-link" href="#lab-screen">View C64 screen &uarr;</a>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script type="module" src="{{ url_for('static', filename='js/lab/emulator-page.js', v=ASSET_VERSION) }}"></script>
+{% endblock %}

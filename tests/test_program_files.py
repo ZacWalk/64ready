@@ -170,3 +170,44 @@ def test_without_a_share_link_an_unedited_sample_clears_the_draft(files_context)
     assert files_context.eval("stored.get('draft')") == '10 PRINT "MINE"'
     files_context.eval("page.editor.setValue(pristineText); runTimers();")
     assert not files_context.eval("stored.has('draft')")
+
+
+def test_decode_share_fragment_caps_inflated_size():
+    ctx = create_mini_racer_context()
+    ctx.eval(
+        """
+        var URLSearchParams = class {
+            constructor(s) { this.map = new Map(s.split('&').map(p => p.split('='))); }
+            has(k) { return this.map.has(k); }
+            get(k) { return this.map.get(k); }
+        };
+        var cancelled = false;
+        var Blob = class {
+            stream() {
+                return {
+                    pipeThrough() {
+                        return {
+                            getReader() {
+                                return {
+                                    async read() { return { done: false, value: new Uint8Array(600 * 1024) }; },
+                                    async cancel() { cancelled = true; }
+                                };
+                            }
+                        };
+                    }
+                };
+            }
+        };
+        var DecompressionStream = class {};
+        var atob = () => 'x';
+        """
+    )
+    load_js_modules(ctx, ["lab/files.js"], JS_STATIC_DIR)
+    ctx.eval(
+        """
+        var errMsg = null;
+        decodeShareFragment('#z=QQ').catch(e => { errMsg = e.message; });
+        """
+    )
+    assert ctx.eval("cancelled") is True
+    assert "limit" in ctx.eval("errMsg")

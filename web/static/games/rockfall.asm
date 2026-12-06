@@ -1,45 +1,54 @@
-; ===========================================================================
-;                                ROCKFALL
-; ===========================================================================
+; == Rockfall ==
 ; Dig through the caves, grab the gems and reach the exit before time runs
-; out - in the style of the boulder-dashing cave games of 1984. Written in
-; 6502 assembly for the Commodore 64; everything is in this one file.
+; out - a cave-digging puzzle-action game. Written in 6502 assembly for the
+; Commodore 64; everything is in this one file.
 ;
-; HOW TO PLAY
-;   Joystick in port 2 (on this page: arrow keys, and Space for fire).
-;   Move through dirt to dig it. Collect enough gems to open the exit, then
-;   walk into it. Boulders and gems fall when nothing holds them up, and
-;   roll off each other - don't stand under one. Push a boulder sideways
-;   into an empty space. Hold fire and push a direction to grab dirt or a
-;   gem next to you without stepping into it. Drop a boulder on a firefly
-;   to blow it up; touching one blows YOU up.
+; == How to play ==
+; Joystick in port 2 (on this page: arrow keys, and Space for fire).
+; Move through dirt to dig it. Collect enough gems to open the exit, then
+; walk into it. Boulders and gems fall when nothing holds them up, and
+; roll off each other - don't stand under one. Push a boulder sideways
+; into an empty space. Hold fire and push a direction to grab dirt or a
+; gem next to you without stepping into it. Drop a boulder on a firefly
+; to blow it up; touching one blows YOU up. Press RUN/STOP (Esc) if you
+; get trapped and want to restart the cave.
 ;
-; WHAT TO LOOK FOR
-;   - The screen IS the map. The caves are characters in screen memory,
-;     and the game reads and writes them there: no other copy is kept.
-;   - Every tile that can move has bit 7 of its character code set, so the
-;     cave scan finds them with a single BMI, and a jump table picks the
-;     routine for each kind (see SCAN_CAVE and TILE_HANDLERS).
-;   - The cave is scanned from the bottom up, so a falling boulder lands in
-;     a row that has already been scanned and moves only once per turn.
-;   - Animation by redefining characters: changing the 8 bytes of the gem
-;     character makes every gem on screen sparkle at once.
-;   - The caves are drawn as text - see the CAVES section at the end.
+; == What to look for ==
+; - The screen is the map: the caves live in screen memory and nowhere
+;   else. The game reads and writes the characters there.
+; - Every tile that moves has bit 7 of its character code set, so the
+;   cave scan finds it with a single BMI, and a jump table picks the
+;   routine that moves it (see SCAN_CAVE and TILE_HANDLERS).
+; - The cave is scanned from the bottom up, so a falling boulder lands in
+;   a row that has already been scanned and moves only once per turn.
+; - Animation by redefining characters: changing the 8 bytes of the gem
+;   character makes every gem on screen sparkle at once.
+; - A three-voice C64 title theme and a short cave-start tune, handing all
+;   three SID voices back to cave sound effects as soon as play begins.
+; - The caves are drawn as plain text at the end of the file (see CAVES).
 ;
-; MEMORY MAP
-;   $0400-$07E7  screen: the cave, the score line and the lives
-;   $0810-       the program
-;   $3800-$39FF  letters and digits, copied from the character ROM
-;   $3A00-$3A27  the cave's still tiles (screen codes 64-68)
-;   $3C00-$3C7F  the tiles that move (screen codes 128-143)
-;   $C000-$C0FF  tables
+; == Memory map ==
+; $0400-$07E7  screen: the cave, the score line and the lives
+; $0810-       the program
+; $3800-$39FF  letters and digits, copied from the character ROM
+; $3A00-$3A27  the cave's still tiles (screen codes 64-68)
+; $3C00-$3C7F  the tiles that move (screen codes 128-143)
+; $C000-$C0FF  tables
 ;
-; THINGS TO TRY
-;   - Design your own cave: edit the text of one in CAVES. Every row must
-;     be 40 characters, inside a border of #.
-;   - Make the game faster or slower: change TICK_FRAMES.
-;   - Change how long you get: the time in each cave's header (in BCD).
-; ===========================================================================
+; == Changing the game ==
+; The settings below are constants: change a number and press Run. Each
+; run starts on a freshly reset C64.
+; TRY: Design your own cave: edit the text of one in CAVES. Every row must
+; be 40 characters, inside a border of #.
+; TRY: Speed the game up: lower TICK_FRAMES (down to 2).
+; TRY: Change how long you get: the time in each cave's header (in BCD).
+; WATCH: Pause, then Step through the code. In the memory viewer, Zero page
+; shows the variables change: the gems at $20, the score at $23-$25.
+; NOTE: Labels are not case-sensitive: SCORE and score are the same name.
+; NOTE: A branch reaches 127 bytes forward (128 back). To go further, branch
+; over a JMP.
+; NOTE: File saves the source or a .prg. To play the .prg in another C64
+; emulator, type LOAD"GAME",8,1 and then SYS 2064.
 
 ; ---------------------------------------------------------------------------
 ; Settings
@@ -160,12 +169,33 @@ target      = $4F           ; offset of the cell the player or a firefly moves t
 ff_dir      = $50           ; the way a firefly is trying to go
 flash       = $51           ; frames of white border left
 pdir        = $52           ; the way the player is moving
+stop_armed  = $53           ; RUN/STOP was released since the cave started
+music_on    = $54           ; 1 while the title theme is playing
+mus_step    = $55           ; frames left in current 8th-note beat
+mus_beat    = $56           ; next 8th-note beat in bar (0-7)
+mus_chd_pos = $57           ; offset in chord list (2 bytes per bar)
+mus_root    = $58           ; current bar's root note (1-48)
+mus_ctype   = $59           ; current bar's chord type (0=maj, 1=min)
+v1_wait     = $5A           ; frames until next melody note
+v1_pos      = $5B           ; offset in melody list
+v1_note     = $5C           ; current melody note (0 = rest)
+v1_pw_lo    = $5D           ; voice 1 12-bit pulse width LFO
+v1_pw_hi    = $5E
+v1_pw_dir   = $5F
+mus_flt     = $60           ; 6581 filter cutoff ($D416) LFO
+mus_flt_dir = $61
+arp_tick    = $62           ; frames until next arpeggio step
+arp_step    = $63           ; 0, 1 or 2 within the current triad
+mus_mel_ptr = $64           ; $64-$65: active melody list (title or start tune)
+mus_chd_ptr = $66           ; $66-$67: active chord list
+mus_tempo   = $68           ; frames per 8th note (6 title, 10 calm cave start)
+mus_fade    = $69           ; frames remaining in smooth jingle fade-out
 ROW_LO      = $C000         ; address of each screen row
 ROW_HI      = $C020
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; START
-; ===========================================================================
+; ---------------------------------------------------------------------------
         ORG $0810           ; SYS 2064
 
 start:
@@ -213,18 +243,20 @@ main_loop:
         JSR play_game
         JMP main_loop
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; INTERRUPT AND TIMING
-; ===========================================================================
+; ---------------------------------------------------------------------------
 irq:
         CLD                 ; the 6502 keeps decimal mode for an interrupt,
                             ; and SFX_UPDATE's ADC must add in binary
         LDA #1
         STA VIC+$19         ; acknowledge the raster interrupt
         INC frame_count
+        JSR music_update
         JSR sfx_update
         JMP $EA81           ; restore the registers and return
 
+; == Keeping time when a turn runs long ==
 ; Wait for the next frame. A turn of the cave can take longer than a frame,
 ; so the main loop keeps its own count of the frames it has handled: when it
 ; is behind, it carries straight on and catches up. Each pass of the main
@@ -271,9 +303,9 @@ fp_down:
         STA fire_armed
         RTS
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; THE TITLE SCREEN
-; ===========================================================================
+; ---------------------------------------------------------------------------
 title_screen:
         JSR clear_screen
         LDA #0
@@ -314,16 +346,17 @@ ts_key:
         BPL ts_key
         LDA #WHITE          ; the open exit is white
         STA COLORS+15*40+11
+        JSR start_music
 ts_loop:
         JSR wait_frame
         JSR animate
         JSR fire_pressed
         BCC ts_loop
-        RTS
+        JMP stop_music
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; THE GAME
-; ===========================================================================
+; ---------------------------------------------------------------------------
 play_game:
         LDA #0
         STA score
@@ -336,12 +369,14 @@ play_game:
 pg_cave:
         JSR start_cave
 
+; == Turns ==
 ; One pass per frame (WAIT_FRAME makes up for a turn that overruns one).
 ; Every TICK_FRAMES frames the cave takes a turn: the player moves, then
 ; everything else in the cave does.
 pg_loop:
         JSR wait_frame
         JSR read_joystick
+        JSR check_restart
         JSR animate
         DEC tick_timer
         BNE pg_checks
@@ -383,12 +418,51 @@ pg_over:
         LDX #>over_text
         JSR print
         JSR update_hiscore
-        LDA #150
-        JMP wait_frames
+        LDA #40             ; let the player see GAME OVER, then fire skips the wait
+        JSR wait_frames
+        LDA #0
+        STA fire_armed
+        LDA #110
+        STA counter
+pg_over_wait:
+        JSR wait_frame
+        JSR animate
+        JSR fire_pressed
+        BCS pg_over_done
+        DEC counter
+        BNE pg_over_wait
+pg_over_done:
+        RTS
+
+; RUN/STOP (row 7, column 7 of the keyboard matrix) restarts a trapped cave
+; without waiting for the clock. Bit 7 of $DC01 is unused by joystick 1.
+check_restart:
+        LDA dead
+        ORA done
+        BNE cr_done
+        LDA #$7F            ; select keyboard row 7
+        STA JOYSTICK
+        LDA $DC01
+        LDX #$FF            ; restore $DC00 for joystick 2
+        STX JOYSTICK
+        AND #$80            ; bit 7 clear = RUN/STOP pressed
+        BEQ cr_down
+        LDA #1
+        STA stop_armed
+cr_done:
+        RTS
+cr_down:
+        LDA stop_armed
+        BEQ cr_done
+        LDA #0
+        STA stop_armed
+        JMP kill_player
 
 ; Set up the current cave from its text.
 start_cave:
         JSR clear_screen
+        LDA #0
+        STA stop_armed
         LDA cave
         ASL
         TAX
@@ -467,6 +541,8 @@ sc_next_row:
         STA dead
         STA joy_latch
         STA walk
+        LDA #7              ; first ANIMATE call hits (anim & 7 == 0) -> resets exit glyph
+        STA anim
         LDA #$10
         STA gem_value       ; 10 points a gem, 20 once the exit is open
         LDA #TICK_FRAMES
@@ -492,60 +568,40 @@ sc_next_row:
         JSR show_lives
         LDA frame_count     ; play starts now: the frames spent drawing the
         STA frame_done      ; cave are not for the main loop to catch up
-        LDA #SFX_NEW_CAVE
-        LDX #2
-        JMP sfx_play
+        JMP start_jingle    ; short 3-voice start tune (cave play is SFX only)
 
-; Turn a character of the cave text into a tile. 'P' and 'X' also record
-; where the player and the exit are. Y is the column, scan_row the row.
+; == Table-driven cave decoding ==
+; Turn a character of the cave text into a tile by scanning CAVE_CHARS and
+; reading the matching entry in CAVE_TILES. Keeping the mapping in two
+; short tables replaces a long ladder of CMP/BEQ checks and makes new map
+; symbols a one-byte edit. 'P' and 'X' also record the player and exit
+; coordinates (Y is the column, scan_row the row).
 map_tile:
-        CMP #'#'
-        BEQ mt_steel
-        CMP #'='
-        BEQ mt_wall
-        CMP #'.'
-        BEQ mt_dirt
-        CMP #'O'
-        BEQ mt_boulder
-        CMP #'*'
-        BEQ mt_gem
-        CMP #'F'
-        BEQ mt_firefly
-        CMP #'P'
-        BEQ mt_player
-        CMP #'X'
-        BEQ mt_exit
+        LDX #7
+mt_find:
+        CMP cave_chars,X
+        BEQ mt_found
+        DEX
+        BPL mt_find
         LDA #T_EMPTY
         RTS
-mt_steel:
-        LDA #T_STEEL
-        RTS
-mt_wall:
-        LDA #T_WALL
-        RTS
-mt_dirt:
-        LDA #T_DIRT
-        RTS
-mt_boulder:
-        LDA #T_BOULDER
-        RTS
-mt_gem:
-        LDA #T_GEM
-        RTS
-mt_firefly:
-        LDA #T_FIREFLY+3    ; facing left
-        RTS
-mt_player:
+mt_found:
+        LDA cave_tiles,X
+        CMP #T_PLAYER
+        BNE mt_chk_exit
         LDA scan_row
         STA prow
         STY pcol
         LDA #T_PLAYER
         RTS
-mt_exit:
+mt_chk_exit:
+        CMP #T_EXIT
+        BNE mt_done
         LDA scan_row
         STA exit_row
         STY exit_col
         LDA #T_EXIT
+mt_done:
         RTS
 
 ; The clock: one second less every 50 frames, beeping for the last ten.
@@ -612,12 +668,12 @@ tb_done:
         LDA #50
         JMP wait_frames
 
-; ===========================================================================
-; ANIMATION
+; == Animation by redefining characters ==
 ; Every gem on screen is the same character, so rewriting that character's
 ; 8 bytes makes them all sparkle together. The fireflies spin, the open
-; exit flashes and the player walks the same way.
-; ===========================================================================
+; exit flashes and the player walks the same way. Not one byte of screen
+; memory changes: only the shapes in the character set do.
+; WATCH: point at a gem: the screen inspector's enlarged glyph sparkles too.
 animate:
         INC anim
         LDX #BLACK          ; the border flashes white when the exit opens
@@ -657,8 +713,8 @@ an_fireflies:
         LDA #>firefly_shapes
         ADC #0
         STA src+1
-        LDA #T_FIREFLY      ; the same shape for all 8 firefly characters
-        STA anim_char
+        LDA #T_FIREFLY      ; NOTE: 8 codes store direction (4) x moved flag (2),
+        STA anim_char       ; so all 8 get the same spinning firefly shape
 an_firefly_loop:
         LDA anim_char
         JSR set_char
@@ -667,6 +723,9 @@ an_firefly_loop:
         CMP #T_FIREFLY_M+4
         BNE an_firefly_loop
 an_exit:
+        LDA anim            ; exit toggles every 8 frames; skip work in between
+        AND #7
+        BNE an_player
         LDA #<steel_shape   ; the exit: steel until it opens, then flashing
         STA src
         LDA #>steel_shape
@@ -683,6 +742,7 @@ an_exit:
 an_exit_set:
         LDA #T_EXIT
         JSR set_char
+an_player:
         LDA facing          ; the player: 3 shapes facing each way
         ASL
         ADC facing          ; x 3
@@ -723,11 +783,17 @@ scr_copy:
         BPL scr_copy
         RTS
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; THE PLAYER
-; ===========================================================================
-; Point ptr and cptr at the screen row above row X, so that row X's cells
-; are at offsets 40-79 and the rows above and below at 0-39 and 80-119.
+; ---------------------------------------------------------------------------
+; == The screen is the map ==
+; The cave is kept nowhere but in screen memory, so the game finds out
+; what is next to the player, a boulder or a firefly, by reading the screen.
+; SET_ROW_PTR points ptr and cptr at the screen row above row X, so that
+; row X's cells are at offsets 40-79 and the rows above and below at 0-39
+; and 80-119: one LDA (ptr),Y reaches all three.
+; WATCH: point at the cave: the screen inspector shows the tile codes the
+; game reads, from 64 for dirt and from 128 for the tiles that move.
 set_row_ptr:
         DEX
         LDA ROW_LO,X
@@ -922,12 +988,13 @@ kill_player:
 kp_done:
         RTS
 
-; ===========================================================================
-; THE CAVE SCAN
+; == The cave scan ==
 ; Once a turn, every cell inside the cave is looked at, from the bottom row
 ; up and left to right. Only tiles with bit 7 set can move, so most cells
-; cost one LDA and one BMI. A moving tile's routine is found in a table.
-; ===========================================================================
+; cost one LDA and one BMI: LDA sets the N flag from bit 7. A moving tile's
+; routine is found in a table, TILE_HANDLERS, by its number.
+; NOTE: scanning from the bottom up means a boulder that falls lands in a
+; row already scanned, so it moves only once a turn.
 scan_cave:
         LDA #CAVE_TOP+CAVE_ROWS-2
         STA scan_row        ; the bottom row inside the border
@@ -965,7 +1032,11 @@ sc_active:
 sc_jump:
         JMP (jump)          ; JMP indirect: jump to the address stored at jump
 
-; The routine for each moving tile, in tile order from 128.
+; == A jump table ==
+; The routine for each moving tile, in tile order from 128. WORD stores each
+; address low byte first. SC_ACTIVE doubles the tile's number to find its
+; entry, copies it to jump, and JSR SC_JUMP then lands in the routine with a
+; return address on the stack: the routine's RTS goes back to the scan.
 tile_handlers:
         WORD resting, resting                   ; boulder, gem
         WORD falling, falling                   ; falling boulder, falling gem
@@ -1259,9 +1330,9 @@ pt_moving:
         STA (cptr),Y
         RTS
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; SCORE AND STATUS
-; ===========================================================================
+; ---------------------------------------------------------------------------
 add_score:                  ; score += A (tens and units) + X (thousands and hundreds), in BCD
         SED
         CLC
@@ -1353,9 +1424,9 @@ uh_new:
 uh_done:
         RTS
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; SCREEN HELPERS
-; ===========================================================================
+; ---------------------------------------------------------------------------
 clear_screen:
         LDX #0
 cs_loop:
@@ -1481,11 +1552,400 @@ ph_end:
 ph_done:
         RTS
 
-; ===========================================================================
-; SOUND EFFECTS - see Alien Armada for how this little driver works
-; ===========================================================================
+; == Three-voice SID music & smooth fade-out ==
+; Runs from the raster interrupt on the title screen (125 BPM) and for the
+; calmer one-shot start tune when a cave begins (75 BPM, ending on $FE).
+; - Voice 1: PWM pulse lead with a slow pulse-width sweep
+; - Voice 2: octave/fifth bass routed through the 6581 low-pass filter
+; - Voice 3: fast 3-note chord arpeggios every 2 frames
+; NOTE: Each note uses a 2-frame hard-restart (AD=0, SR=0, gate off) so the
+; SID's envelope resets cleanly without the infamous ADSR delay bug. Before
+; $FE (end of the start tune) we skip hard-restart and enter MUS_START_FADE,
+; letting all three voices ring down smoothly through a 750 ms release tail.
+; NOTE: STOP_MUSIC clears MUSIC_ON first so an interrupt arriving mid-routine
+; will never overwrite SID registers while we are silencing them.
+STEP_FRAMES = 6             ; frames per 8th note on title (125 BPM at 50 Hz PAL)
+JINGLE_STEP = 10            ; calmer start-tune tempo (75 BPM)
+
+start_music:
+        LDA #<rf_melody
+        STA mus_mel_ptr
+        LDA #>rf_melody
+        STA mus_mel_ptr+1
+        LDA #<rf_chords
+        STA mus_chd_ptr
+        LDA #>rf_chords
+        STA mus_chd_ptr+1
+        LDA #STEP_FRAMES
+        STA mus_tempo
+        LDA #2
+        JMP mus_begin
+
+start_jingle:
+        LDA #<rf_start_mel
+        STA mus_mel_ptr
+        LDA #>rf_start_mel
+        STA mus_mel_ptr+1
+        LDA #<rf_start_chd
+        STA mus_chd_ptr
+        LDA #>rf_start_chd
+        STA mus_chd_ptr+1
+        LDA #JINGLE_STEP
+        STA mus_tempo
+        LDA #12             ; unhurried breath before the first note enters
+mus_begin:
+        PHA
+        JSR stop_music      ; clear ADSR & gate on all voices for clean hard-restart
+        LDA #0
+        STA v1_pos
+        STA v1_note
+        STA v1_pw_lo
+        STA v1_pw_dir
+        STA mus_chd_pos
+        STA mus_beat
+        STA mus_flt_dir
+        STA arp_step
+        STA mus_fade
+        PLA
+        STA v1_wait
+        STA mus_step
+        LDA #2
+        STA arp_tick
+        LDA #$06
+        STA v1_pw_hi
+        LDA #$48
+        STA mus_flt
+        LDA #$00
+        STA SID+9           ; voice 2 bass pulse width ($0500)
+        LDA #$05
+        STA SID+10
+        LDA #$00
+        STA SID+$15
+        LDA mus_flt
+        STA SID+$16
+        LDA #$72            ; resonance 7, filter voice 2 (bass) only
+        STA SID+$17
+        LDA #$1F            ; low-pass filter on, volume 15
+        STA SID+$18
+        LDA #1
+        STA music_on
+        RTS
+
+stop_music:
+        LDA #0
+        STA music_on
+        STA mus_fade
+        STA SID+4
+        STA SID+5
+        STA SID+6
+        STA SID+11
+        STA SID+12
+        STA SID+13
+        STA SID+18
+        STA SID+19
+        STA SID+20
+        STA SID+$17         ; filter off so all 3 voices play cave SFX dry
+        LDA #15
+        STA SID+$18
+        RTS
+
+music_update:
+        LDA music_on
+        BNE mu_go
+        RTS
+mu_go:
+        LDA mus_fade
+        BEQ mu_play
+        JMP mus_fade_tick
+mu_play:
+        JSR mus_lead
+        LDA mus_fade        ; a one-shot start tune may have just entered fade-out
+        BNE mu_done
+        JSR mus_rhythm
+        JMP mus_filter
+mu_done:
+        RTS
+
+mus_start_fade:
+        LDA #40             ; ~0.8 s smooth release tail into silence
+        STA mus_fade
+        LDA #$59            ; release 9 (~750 ms) lets all three voices fade out
+        STA SID+6
+        LDA #$29
+        STA SID+13
+        STA SID+20
+        LDA #64             ; gate off while keeping waveform & release intact
+        STA SID+4
+        STA SID+11
+        STA SID+18
+        RTS
+
+mus_fade_tick:
+        LDA frame_count
+        AND #1
+        BNE mft_dec
+        LDA mus_flt
+        CMP #$28
+        BCC mft_dec
+        DEC mus_flt
+        LDA mus_flt
+        STA SID+$16
+mft_dec:
+        DEC mus_fade
+        BNE mft_done
+        JMP stop_music
+mft_done:
+        RTS
+
+mus_lead:
+        DEC v1_wait
+        BEQ ml_next
+        LDA v1_wait
+        CMP #2
+        BNE ml_pwm
+        LDY v1_pos          ; keep the final note ringing into smooth fade-out
+        LDA (mus_mel_ptr),Y
+        CMP #$FE
+        BEQ ml_pwm
+        LDA #0              ; 2-frame hard-restart clears ADSR cleanly
+        STA SID+5
+        STA SID+6
+        LDA #64
+        STA SID+4
+        BNE ml_pwm
+ml_next:
+        LDY v1_pos
+        LDA (mus_mel_ptr),Y
+        CMP #$FE            ; $FE = fade out one-shot start tune
+        BEQ ml_stop
+        CMP #$FF            ; $FF = loop title theme
+        BNE ml_rd
+        LDY #0
+        LDA (mus_mel_ptr),Y
+ml_rd:
+        STA v1_note
+        INY
+        LDA (mus_mel_ptr),Y ; 8th-note steps x mus_tempo
+        TAX
+        LDA #0
+        CLC
+ml_mul:
+        ADC mus_tempo
+        DEX
+        BNE ml_mul
+        STA v1_wait
+        INY
+        STY v1_pos
+        LDA v1_note
+        BEQ ml_rest
+        TAY
+        LDA note_lo-1,Y
+        STA SID+0
+        LDA note_hi-1,Y
+        STA SID+1
+        LDA #65             ; gate on while AD/SR are $00 (zero ADSR delay)
+        STA SID+4
+        LDA #$08            ; snappy harpsichord-like decay
+        STA SID+5
+        LDA #$57            ; warm sustain so the final note fades cleanly
+        STA SID+6
+        BNE ml_pwm
+ml_stop:
+        JMP mus_start_fade
+ml_rest:
+        LDA #64
+        STA SID+4
+ml_pwm:
+        LDA v1_pw_dir
+        BNE ml_pw_dn
+        LDA v1_pw_lo
+        CLC
+        ADC #$1A
+        STA v1_pw_lo
+        BCC ml_pw_wr
+        INC v1_pw_hi
+        LDA v1_pw_hi
+        CMP #$0A
+        BCC ml_pw_wr
+        LDA #1
+        STA v1_pw_dir
+        BNE ml_pw_wr
+ml_pw_dn:
+        LDA v1_pw_lo
+        SEC
+        SBC #$1A
+        STA v1_pw_lo
+        BCS ml_pw_wr
+        DEC v1_pw_hi
+        LDA v1_pw_hi
+        CMP #$03
+        BCS ml_pw_wr
+        LDA #0
+        STA v1_pw_dir
+ml_pw_wr:
+        LDA v1_pw_lo
+        STA SID+2
+        LDA v1_pw_hi
+        STA SID+3
+        RTS
+
+mus_rhythm:
+        DEC mus_step
+        BEQ mr_beat
+        LDA mus_step
+        CMP #2
+        BNE mr_arp_j
+        LDA v1_wait         ; if the lead is about to fade out ($FE), let bass
+        CMP #3              ; and arpeggio ring cleanly into the fade tail
+        BCS mr_do_hr
+        LDY v1_pos
+        LDA (mus_mel_ptr),Y
+        CMP #$FE
+        BEQ mr_arp_j
+mr_do_hr:
+        LDA #0              ; hard-restart bass every 8th note
+        STA SID+12
+        STA SID+13
+        LDA #64
+        STA SID+11
+        LDA mus_beat        ; hard-restart chord arpeggio before beats 0 & 4
+        AND #3
+        BNE mr_arp_j
+        LDA #0
+        STA SID+19
+        STA SID+20
+        LDA #64
+        STA SID+18
+        RTS
+mr_arp_j:
+        JMP mus_arp
+mr_beat:
+        LDA mus_tempo
+        STA mus_step
+        LDA mus_beat
+        BNE mr_same_bar
+        LDY mus_chd_pos
+        LDA (mus_chd_ptr),Y
+        CMP #$FF
+        BNE mr_chd_rd
+        LDY #0
+        LDA (mus_chd_ptr),Y
+mr_chd_rd:
+        STA mus_root
+        INY
+        LDA (mus_chd_ptr),Y
+        STA mus_ctype
+        INY
+        STY mus_chd_pos
+mr_same_bar:
+        LDX mus_beat
+        LDA rf_bass_pat,X
+        CLC
+        ADC mus_root
+        TAY
+        LDA note_lo-1,Y
+        STA SID+7
+        LDA note_hi-1,Y
+        STA SID+8
+        LDA #65
+        STA SID+11
+        LDA #$08
+        STA SID+12
+        LDA #$26
+        STA SID+13
+        LDA mus_beat
+        AND #3
+        BNE mr_inc
+        LDA #0
+        STA arp_step
+        LDA #2
+        STA arp_tick
+        LDA #$00
+        STA SID+16
+        LDA #$03
+        STA SID+17
+        LDA mus_root
+        CLC
+        ADC #12
+        TAY
+        LDA note_lo-1,Y
+        STA SID+14
+        LDA note_hi-1,Y
+        STA SID+15
+        LDA #65
+        STA SID+18
+        LDA #$08
+        STA SID+19
+        LDA #$26
+        STA SID+20
+mr_inc:
+        INC mus_beat
+        LDA mus_beat
+        AND #7
+        STA mus_beat
+        RTS
+
+mus_arp:
+        DEC arp_tick
+        BNE ma_done
+        LDA #2
+        STA arp_tick
+        INC arp_step
+        LDA arp_step
+        CMP #3
+        BCC ma_set
+        LDA #0
+        STA arp_step
+ma_set:
+        LDX mus_ctype
+        CLC
+        ADC rf_times3,X
+        TAX
+        LDA rf_chord_iv,X
+        CLC
+        ADC mus_root
+        CLC
+        ADC #12
+        TAY
+        LDA note_lo-1,Y
+        STA SID+14
+        LDA note_hi-1,Y
+        STA SID+15
+ma_done:
+        RTS
+
+mus_filter:
+        LDA frame_count
+        AND #3
+        BNE mf_done
+        LDA mus_flt_dir
+        BNE mf_dn
+        INC mus_flt
+        LDA mus_flt
+        CMP #$64
+        BCC mf_wr
+        LDA #1
+        STA mus_flt_dir
+        BNE mf_wr
+mf_dn:
+        DEC mus_flt
+        LDA mus_flt
+        CMP #$4C
+        BCS mf_wr
+        LDA #0
+        STA mus_flt_dir
+mf_wr:
+        LDA mus_flt
+        STA SID+$16
+mf_done:
+        RTS
+
+; ---------------------------------------------------------------------------
+; SOUND EFFECTS - see Nishikado for how this little driver works
+; ---------------------------------------------------------------------------
 init_sid:
         LDA #0
+        STA music_on
         LDX #$18
 is_clear:
         STA SID,X
@@ -1502,6 +1962,16 @@ is_voices:
         RTS
 
 sfx_play:                   ; effect A (offset in SFX_TABLE) on voice X
+        LDY music_on        ; any cave SFX immediately ends a running start tune
+        BEQ sp_go
+        PHA
+        TXA
+        PHA
+        JSR stop_music
+        PLA
+        TAX
+        PLA
+sp_go:
         TAY
         LDA sfx_table,Y
         STA sfx_wave,X
@@ -1568,15 +2038,20 @@ su_next:
         BPL su_voice
         RTS
 
-; ===========================================================================
+; ---------------------------------------------------------------------------
 ; DATA
-; ===========================================================================
+; ---------------------------------------------------------------------------
 voice_regs:     BYTE 0, 7, 14
 ; Directions, clockwise from up: how far to the next cell, row and column
 dir_offset:     BYTE -40, 1, 40, -1
 dir_row:        BYTE -1, 0, 1, 0
 dir_col:        BYTE 0, 1, 0, -1
 joy_to_dir:     BYTE 0, 2, 3, 1     ; joystick up, down, left, right
+
+; Text symbol -> tile code lookup tables used by MAP_TILE
+cave_chars:     TEXT "#=.O*FPX"
+cave_tiles:     BYTE T_STEEL, T_WALL, T_DIRT, T_BOULDER
+                BYTE T_GEM, T_FIREFLY+3, T_PLAYER, T_EXIT
 
 still_colors:   BYTE ORANGE, LIGHT_RED, LIGHT_BLUE, LIGHT_BLUE, WHITE
                 ;    dirt    wall       steel       exit        player
@@ -1611,9 +2086,11 @@ title_text:
         ASCIIZ "THEN FIND THE EXIT"
         BYTE 18, 2, GREY
         ASCIIZ "FIRE + DIRECTION GRABS WITHOUT MOVING"
-        BYTE 20, 11, WHITE
+        BYTE 19, 4, GREY
+        ASCIIZ "RUN/STOP RESTARTS A TRAPPED CAVE"
+        BYTE 21, 11, WHITE
         ASCIIZ "PRESS FIRE TO PLAY"
-        BYTE 22, 11, GREY
+        BYTE 23, 11, GREY
         ASCIIZ "JOYSTICK IN PORT 2"
         BYTE 0, 0, WHITE
         ASCIIZ "SCORE"
@@ -1641,8 +2118,7 @@ SFX_BOOM  = 40
 SFX_OPEN  = 48
 SFX_BEEP  = 56
 SFX_TICK  = 64
-SFX_NEW_CAVE = 72
-SFX_EXIT  = 80
+SFX_EXIT  = 72
 sfx_table:
         BYTE 128, $02, $00, $00, $18, $00, $00, 2    ; dig: a crunch of noise
         BYTE 16,  $09, $00, $00, $48, $00, $03, 8    ; gem: a rising ting
@@ -1653,8 +2129,81 @@ sfx_table:
         BYTE 64,  $00, $F6, $00, $10, $80, $02, 30   ; the exit opens
         BYTE 64,  $04, $00, $00, $38, $00, $00, 4    ; time running out
         BYTE 16,  $01, $00, $00, $50, $00, $00, 1    ; bonus tick
-        BYTE 16,  $00, $F8, $00, $0C, $00, $01, 24   ; a new cave
         BYTE 32,  $00, $F8, $00, $18, $00, $04, 20   ; out through the exit
+
+; ---------------------------------------------------------------------------
+; Title theme: quirky 16-bar D-minor C64 cave tune (125 BPM).
+; Notes are semitones from C2 = 1; melody lengths are in 8th-note steps.
+; ---------------------------------------------------------------------------
+F2  = 6
+G2  = 8
+A2  = 10
+AS2 = 11
+C3  = 13
+D3  = 15
+D4  = 27
+E4  = 29
+F4  = 30
+G4  = 32
+A4  = 34
+AS4 = 35
+C5  = 37
+CS5 = 38
+D5  = 39
+E5  = 41
+F5  = 42
+
+CH_MAJ = 0
+CH_MIN = 1
+
+rf_bass_pat:    BYTE 0, 12, 7, 12, 0, 12, 7, 12
+rf_times3:      BYTE 0, 3
+rf_chord_iv:    BYTE 0, 4, 7        ; major triad
+                BYTE 0, 3, 7        ; minor triad
+
+rf_chords:
+        BYTE D3,CH_MIN, D3,CH_MIN, G2,CH_MIN, A2,CH_MAJ
+        BYTE D3,CH_MIN, C3,CH_MAJ, AS2,CH_MAJ, A2,CH_MAJ
+        BYTE F2,CH_MAJ, C3,CH_MAJ, G2,CH_MIN, D3,CH_MIN
+        BYTE AS2,CH_MAJ, G2,CH_MIN, A2,CH_MAJ, D3,CH_MIN
+        BYTE $FF
+
+rf_melody:
+        BYTE D4,1, F4,1, A4,1, D5,1, A4,1, F4,1, A4,2
+        BYTE F4,1, A4,1, D5,1, F5,1, D5,2, A4,2
+        BYTE G4,1, AS4,1, D5,1, AS4,1, G4,2, D4,2
+        BYTE E4,1, A4,1, CS5,2, A4,2, 0,2
+        BYTE D5,2, A4,1, F4,1, A4,2, D5,2
+        BYTE C5,2, G4,1, E4,1, G4,2, C5,2
+        BYTE AS4,2, F4,1, D4,1, F4,2, AS4,2
+        BYTE A4,4, E4,2, 0,2
+        BYTE A4,1, C5,1, F5,2, C5,1, A4,1, F4,2
+        BYTE G4,1, C5,1, E5,2, C5,1, G4,1, E4,2
+        BYTE G4,1, AS4,1, D5,2, AS4,1, G4,1, D4,2
+        BYTE F4,1, A4,1, D5,2, A4,4
+        BYTE D5,2, AS4,1, F4,1, AS4,2, D5,2
+        BYTE AS4,2, G4,1, D4,1, G4,2, AS4,2
+        BYTE A4,1, CS5,1, E5,2, CS5,2, A4,2
+        BYTE D5,4, A4,2, 0,2
+        BYTE $FF
+
+; Calm cave-start tune (75 BPM, gentle breath in & smooth release fade-out)
+rf_start_chd:
+        BYTE D3,CH_MIN, $FF
+rf_start_mel:
+        BYTE D4,2, F4,1, A4,1, C5,1, D5,2, $FE
+
+; The SID frequency of each note from C2 (PAL)
+note_lo:
+        BYTE $5A,$9C,$E2,$2D,$7B,$CF,$27,$85,$E8,$51,$C1,$37
+        BYTE $B4,$38,$C4,$59,$F7,$9D,$4E,$0A,$D0,$A2,$81,$6D
+        BYTE $67,$70,$89,$B2,$ED,$3B,$9C,$13,$A0,$45,$02,$DA
+        BYTE $CE,$E0,$11,$64,$DA,$76,$39,$26,$40,$89,$04,$B4
+note_hi:
+        BYTE $04,$04,$04,$05,$05,$05,$06,$06,$06,$07,$07,$08
+        BYTE $08,$09,$09,$0A,$0A,$0B,$0C,$0D,$0D,$0E,$0F,$10
+        BYTE $11,$12,$13,$14,$15,$17,$18,$1A,$1B,$1D,$1F,$20
+        BYTE $22,$24,$27,$29,$2B,$2E,$31,$34,$37,$3A,$3E,$41
 
 ; ---------------------------------------------------------------------------
 ; Shapes that ANIMATE copies into the character set
@@ -1683,13 +2232,14 @@ player_shapes:
         BYTE %01111000,%11111100,%00110000,%00111000,%01111100,%00011000,%00101100,%01000110
         BYTE %01111000,%11111100,%00110000,%00111000,%01111000,%00011000,%00101000,%00011000
 
-; ===========================================================================
-; CAVES
+; == Caves ==
 ; Each cave: the gems needed (BCD), the time in seconds (BCD), its name,
-; then 22 rows of 40 characters:
+; then 22 rows of 40 characters, drawn as plain text:
 ;   #  steel wall     =  brick wall    .  dirt       (space) empty
 ;   O  boulder        *  gem           F  firefly    P  you    X  exit
-; ===========================================================================
+; START_CAVE turns each character into a tile as it puts it on the screen.
+; TRY: draw your own cave over one of these. Keep every row 40 characters
+; long, inside a border of #, with one P and one X.
 cave_list:
         WORD cave_1, cave_2, cave_3, cave_4
 
@@ -1801,11 +2351,10 @@ cave_4:
         TEXT "#.....O.......*.......O.......*....O...#"
         TEXT "########################################"
 
-; ===========================================================================
-; TILES
+; == Tiles ==
 ; 8 bytes each, a line of 8 pixels per byte. The still tiles start at
-; screen code 64, the moving ones at 128.
-; ===========================================================================
+; screen code 64, the moving ones at 128: the code of a tile is where its
+; shape is, CHARSET + 8 x code, and bit 7 of it says whether it moves.
         ORG CHARSET+T_DIRT*8
         BYTE %10110101,%01011010,%11101011,%01010110,%10111101,%11010110,%01101011,%10110101 ; dirt
         BYTE %11111110,%11111110,%11111110,%00000000,%11101111,%11101111,%11101111,%00000000 ; brick wall

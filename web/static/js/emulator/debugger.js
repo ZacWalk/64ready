@@ -207,9 +207,12 @@ export class C64Debugger {
     executeInstruction() {
         const startCycles = this.cpu.cycles;
 
-        // Execute until instruction completes (cycles change)
-        // The 6510 step function executes one instruction
-        this.cpu.step();
+        // Advance hardware alongside the CPU when available so raster/CIA state stays live.
+        if (typeof this.machine.step === 'function') {
+            this.machine.step();
+        } else {
+            this.cpu.step();
+        }
 
         return this.cpu.cycles - startCycles;
     }
@@ -222,6 +225,7 @@ export class C64Debugger {
             return;
         }
 
+        this.stopRunning();
         this.state = DebuggerState.RUNNING;
         this.notifyStateChange();
 

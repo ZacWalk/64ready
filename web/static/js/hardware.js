@@ -128,10 +128,12 @@ function trimTransparent(image) {
         const scratchContext = scratch.getContext('2d', { willReadFrequently: true });
         scratchContext.drawImage(image, 0, 0);
         const { data } = scratchContext.getImageData(0, 0, width, height);
+        const pixels = new Uint32Array(data.buffer);
         let left = width, top = height, right = -1, bottom = -1;
         for (let y = 0; y < height; y++) {
+            const row = y * width;
             for (let x = 0; x < width; x++) {
-                if (data[(y * width + x) * 4 + 3] > 8) {
+                if ((pixels[row + x] >>> 24) > 8) {
                     if (x < left) left = x;
                     if (x > right) right = x;
                     if (y < top) top = y;

@@ -26,13 +26,19 @@ env/
 htmlcov/
 tests/
 
-# Secrets / local env
+# Secrets / local env (secrets.yaml is intentionally uploaded via app.yaml includes:)
 .env
 .env.*
+secrets.example.yaml
 
-# Development
+# Development / OS / editor noise
 *.log
 *.md
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
 
 # README screenshot (docs only)
 screenshot.png

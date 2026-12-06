@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }} | 64Ready{% endblock %}
+{% block description %}{{ title }}. 64Ready is a Commodore 64 emulator and programming lab in your browser.{% endblock %}
+{# An error page is no page of its own, so search engines leave it out. #}
+{% block indexing %}<meta name="robots" content="noindex">{% endblock %}
+{% block heading %}{{ title }}{% endblock %}
+
+{% block content %}
+<div class="info-section-below error-page">
+    <pre class="error-screen" aria-hidden="true">{{ screen }}</pre>
+    <div class="error-help">
+        {% if error.code == 404 %}
+        <p class="error-lead">There&rsquo;s no page at <code>{{ request.path }}</code>.</p>
+        <p>Check the address, or pick a page:</p>
+        {% else %}
+        <p class="error-lead">{{ error.description }}</p>
+        <p>Pick a page:</p>
+        {% endif %}
+        <ul class="error-pages">
+            {% for path, label, blurb in NAV_ITEMS %}
+            <li><a href="{{ path }}">{{ label }}</a> <span>{{ blurb }}</span></li>
+            {% endfor %}
+        </ul>
+    </div>
+</div>
+{% endblock %}

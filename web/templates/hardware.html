@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 
 {% block title %}Commodore 64 Hardware &amp; Bus Simulator | 64Ready{% endblock %}
-{% block description %}Explore the Commodore 64 motherboard and bus architecture. Interactive diagram of the 6510 CPU, VIC-II, SID, CIA chips, and memory.{% endblock %}
+{% block description %}Explore the Commodore 64 motherboard and bus architecture. An interactive diagram of the 6510 CPU, VIC-II, SID, CIA chips and memory.{% endblock %}
 {% block heading %}Commodore 64 Hardware and Bus Simulator{% endblock %}
 
 {% block extra_head %}
-<script type="importmap">
+<script type="importmap" nonce="{{ csp_nonce() }}">
     {
         "imports": {
             "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
@@ -106,13 +106,10 @@
         <p>Locate the chips on the C64C motherboard, then use the reference below to see what each one does.</p>
     </header>
     <div class="motherboard-image-container">
-            <picture>
-                <source srcset="{{ url_for('static', filename='C64Cmotherboard.annotated.webp') }}" type="image/webp">
-                <img src="{{ url_for('static', filename='C64Cmotherboard.annotated.png') }}"
-                     alt="Annotated C64C Motherboard showing chip locations"
-                     class="motherboard-image"
-                     width="2048" height="730" loading="lazy" decoding="async">
-            </picture>
+            <img src="{{ url_for('static', filename='C64Cmotherboard.annotated.webp') }}"
+                 alt="The C64C motherboard, with each chip labelled"
+                 class="motherboard-image"
+                 width="2048" height="730" loading="lazy" decoding="async">
     </div>
     <section class="guide-chapter" aria-labelledby="chip-reference">
         <h3 id="chip-reference">Chip reference</h3>
@@ -124,8 +121,8 @@
                 <ul>
                     <li><span class="label">Part:</span> 6510 / 8500</li>
                     <li><span class="label">Clock:</span> ~1 MHz</li>
-                    <li><span class="label">Address Bus:</span> 16-bit (64KB)</li>
-                    <li><span class="label">Data Bus:</span> 8-bit</li>
+                    <li><span class="label">Address bus:</span> 16-bit (64 KB)</li>
+                    <li><span class="label">Data bus:</span> 8-bit</li>
                 </ul>
             </div>
             
@@ -136,7 +133,7 @@
                 <ul>
                     <li><span class="label">Part:</span> 6569 / 8565 (PAL), 6567 / 8562 (NTSC)</li>
                     <li><span class="label">Resolution:</span> 320×200 / 160×200</li>
-                    <li><span class="label">Colors:</span> 16</li>
+                    <li><span class="label">Colours:</span> 16</li>
                     <li><span class="label">Sprites:</span> 8 hardware</li>
                 </ul>
             </div>
@@ -146,7 +143,7 @@
                 <h4>SID</h4>
                 <p>Generates three voices, each with its own waveform, pitch and envelope.</p>
                 <ul>
-                    <li><span class="label">Part:</span> 6581 (12V) / 8580 (9V)</li>
+                    <li><span class="label">Part:</span> 6581 (12 V) / 8580 (9 V)</li>
                     <li><span class="label">Voices:</span> 3 independent</li>
                     <li><span class="label">Waveforms:</span> 4 types</li>
                     <li><span class="label">Filters:</span> Programmable</li>
@@ -159,20 +156,20 @@
                 <p>Complex Interface Adapter handling keyboard scanning and joystick ports.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6526 / 8521</li>
-                    <li><span class="label">Function:</span> Keyboard/Joystick</li>
+                    <li><span class="label">Function:</span> Keyboard and joysticks</li>
                     <li><span class="label">Timers:</span> 2 × 16-bit</li>
-                    <li><span class="label">I/O Ports:</span> 2 × 8-bit</li>
+                    <li><span class="label">I/O ports:</span> 2 × 8-bit</li>
                 </ul>
             </div>
             
             <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-cia2"></div>
                 <h4>CIA 2</h4>
-                <p>Second CIA chip controlling serial bus, user port, and VIC bank selection.</p>
+                <p>The second CIA, controlling the serial bus, the user port and which memory the VIC-II sees.</p>
                 <ul>
                     <li><span class="label">Part:</span> 6526 / 8521</li>
-                    <li><span class="label">Function:</span> Serial/User port</li>
-                    <li><span class="label">VIC Bank:</span> Selects 16KB bank</li>
+                    <li><span class="label">Function:</span> Serial bus and user port</li>
+                    <li><span class="label">VIC bank:</span> Picks the 16 KB the VIC-II sees</li>
                     <li><span class="label">Timers:</span> 2 × 16-bit</li>
                 </ul>
             </div>
@@ -180,7 +177,7 @@
             <div class="info-column chip-card" data-reading="panel">
                 <div class="chip-3d-container" id="chip-mmu"></div>
                 <h4>PLA</h4>
-                <p>The Programmable Logic Array: the traffic controller that turns every address, plus the CPU's banking bits, into the chip select that makes ROM, RAM or one of the chips answer.</p>
+                <p>The Programmable Logic Array: the traffic controller that turns every address, plus the CPU&rsquo;s banking bits, into the chip select that makes ROM, RAM or one of the chips answer.</p>
                 <ul>
                     <li><span class="label">Part:</span> 906114-01 PLA / 252535-01 SuperPLA (C64C)</li>
                     <li><span class="label">Function:</span> Address decode</li>
@@ -212,7 +209,7 @@
                     <li><span class="label">Part:</span> 4464 × 2 (C64C)</li>
                     <li><span class="label">Size:</span> 64 KB total</li>
                     <li><span class="label">Type:</span> Dynamic RAM</li>
-                    <li><span class="label">Shared:</span> CPU & VIC-II</li>
+                    <li><span class="label">Shared:</span> CPU and VIC-II</li>
                 </ul>
             </div>
         </div>
@@ -221,80 +218,6 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script type="module" src="{{ url_for('static', filename='js/hardware.js') }}"></script>
-<script type="module">
-    import { initChip3DScene, renderChipToImage, C64_CHIPS } from '/static/js/chip3d.js';
-    
-    // Chip configuration for hardware page (matching C64C motherboard photo)
-    const chipConfigs = {
-        'chip-cpu': C64_CHIPS.CPU_6510,
-        'chip-vic': C64_CHIPS.VIC_6569,
-        'chip-sid': C64_CHIPS.SID_6581,
-        'chip-cia1': C64_CHIPS.CIA_6526,
-        'chip-cia2': C64_CHIPS.CIA_6526,
-        'chip-mmu': C64_CHIPS.MMU,
-        'chip-rom': C64_CHIPS.ROM_COMBINED,
-        'chip-ram1': C64_CHIPS.RAM_4464,
-        'chip-ram2': C64_CHIPS.RAM_4464
-    };
-    
-    const chipScenes = [];
-
-    // Initialize all 3D chips on the chip cards
-    Object.entries(chipConfigs).forEach(([containerId, config]) => {
-        const container = document.getElementById(containerId);
-        if (container) {
-            const scene = initChip3DScene(container, {
-                textureOptions: config.textureOptions,
-                chipOptions: config.chipOptions,
-                autoRotate: true,
-                autoRotateSpeed: 0.5,
-                cameraPosition: { x: 1.2, y: 1.0, z: 1.5 }
-            });
-            chipScenes.push(scene);
-        }
-    });
-
-    window.addEventListener('pagehide', event => {
-        // A back/forward-cache visit must keep its scenes usable on return.
-        if (!event.persisted) chipScenes.forEach(scene => scene.dispose());
-    });
-    
-    // Pre-render chips for the 2D bus diagram (Short Board 250469 layout)
-    (async () => {
-        const simulatorChips = {
-            'CPU_6510': C64_CHIPS.CPU_6510,
-            'VIC_6569': C64_CHIPS.VIC_6569,
-            'SID_6581': C64_CHIPS.SID_6581,
-            'CIA_6526': C64_CHIPS.CIA_6526,
-            'MMU': C64_CHIPS.MMU,           // Replaces PLA on Short Board
-            'RAM_4464': C64_CHIPS.RAM_4464, // 4464 chips at U9/U10
-            'ROM_COMBINED': C64_CHIPS.ROM_COMBINED,  // BASIC + KERNAL 251913-01
-            'CHAROM': C64_CHIPS.CHAROM      // Character ROM 901225-01
-        };
-        
-        // Seen from above, like the board photo, so the part numbers read
-        // and the chips fit the diagram's rows. Large renders stay sharp on
-        // high-density screens; hardware.js trims the margin around each chip.
-        const chipImagesForSimulator = {};
-        for (const [key, config] of Object.entries(simulatorChips)) {
-            try {
-                chipImagesForSimulator[key] = await renderChipToImage({
-                    textureOptions: config.textureOptions,
-                    chipOptions: config.chipOptions,
-                    width: 512,
-                    height: 512,
-                    cameraAngle: { x: 0, y: 2.6, z: 0.9 }
-                });
-            } catch (e) {
-                console.warn(`Failed to render chip ${key}:`, e);
-            }
-        }
-        
-        // Pass rendered images to the hardware.js simulation
-        if (window.setChipImages) {
-            window.setChipImages(chipImagesForSimulator);
-        }
-    })();
-</script>
+<script type="module" src="{{ url_for('static', filename='js/hardware.js', v=ASSET_VERSION) }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/hardware-page.js', v=ASSET_VERSION) }}"></script>
 {% endblock %}

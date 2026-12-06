@@ -164,8 +164,9 @@ export function parseSidFile(buffer) {
     if (programData.length === 0 || actualLoadAddress + programData.length > 0x10000) {
         throw new Error('SID program is empty or exceeds C64 memory');
     }
-    if (isRSID && (actualLoadAddress < 0x07e8 || initAddress < 0x07e8 ||
-        (initAddress >= 0xa000 && initAddress < 0xc000) || initAddress >= 0xd000)) {
+    const resolvedInitAddress = initAddress || actualLoadAddress;
+    if (isRSID && (actualLoadAddress < 0x07e8 || resolvedInitAddress < 0x07e8 ||
+        (resolvedInitAddress >= 0xa000 && resolvedInitAddress < 0xc000) || resolvedInitAddress >= 0xd000)) {
         throw new Error('RSID load and init addresses must use supported C64 RAM');
     }
 
@@ -184,7 +185,7 @@ export function parseSidFile(buffer) {
         version,
         isRSID,
         loadAddress: actualLoadAddress,
-        initAddress: initAddress || actualLoadAddress,
+        initAddress: resolvedInitAddress,
         playAddress,
         songs,
         startSong,
@@ -236,7 +237,9 @@ function configureSidTune(machine, tune, driver) {
         machine.cyclesPerFrame = machine.rasterTiming.cyclesPerFrame;
     }
     machine.sid.setSamplingParameters(machine.clockFrequency, SamplingMethod.DECIMATE, machine.sampleRate);
-    machine.sid.setChipModel(tune.model);
+    if (machine.sid.getChipModel() !== tune.model) {
+        machine.sid.setChipModel(tune.model);
+    }
     machine.loadCode(tune.data, tune.loadAddress);
     installDriver(machine, driver);
 }
@@ -472,13 +475,19 @@ export class SIDPlayer {
             model: previousMachine.sid.getChipModel()
         } : tune;
         const driver = generatePsidDriver(configuration, song);
-        const machine = new C64Machine({ sampleRate: this.sampleRate, audioEnabled: true });
+        const machine = new C64Machine({
+            sampleRate: this.sampleRate,
+            audioEnabled: true,
+            headless: true,
+            clockFrequency: configuration.clock,
+            chipModel: configuration.model
+        });
         const registers = new Uint8Array(32);
         const registerWriteLog = [];
         const frameBuffer = new Int16Array(Math.ceil(this.sampleRate / 50) + 32);
         configureSidTune(machine, configuration, driver);
         if (previousMachine) machine.cyclesPerFrame = previousMachine.cyclesPerFrame;
-        this.setupSIDInterception(machine, registers, registerWriteLog);
+        this.setupSIDInterception(machine, registers);
         this.runInitFrames(initFrames, machine, frameBuffer);
         return { machine, tune, song, registers, registerWriteLog, frameBuffer };
     }
@@ -532,26 +541,13 @@ export class SIDPlayer {
     // Set up SID write interception for real-time visualization
     // @private
     //
-    setupSIDInterception(machine = this.machine, registers = this.registers,
-        writeLog = this.registerWriteLog) {
+    setupSIDInterception(machine = this.machine, registers = this.registers) {
         if (!machine) return;
-        const originalWrite = machine.sid.write.bind(machine.sid);
-        machine.sid.write = function (offset, value, cycle) {
-            // Capture register for visualization
+        const sid = machine.sid;
+        const originalWrite = sid.write;
+        sid.write = function (offset, value, cycle) {
             registers[offset & 0x1f] = value;
-
-            // Log recent writes
-            writeLog.push({
-                offset: offset,
-                value: value,
-                time: Date.now()
-            });
-            if (writeLog.length > 100) {
-                writeLog.shift();
-            }
-
-            // Pass through to actual SID
-            originalWrite(offset, value, cycle);
+            originalWrite.call(sid, offset, value, cycle);
         };
     }
 
@@ -849,7 +845,7 @@ export class SIDPlayer {
                 // ENV3: Voice 3 envelope output (0-255)
                 const env3 = this.machine.sid.peek(0x1C);
                 regs[28] = env3;
-            } catch (e) {
+            } catch {
                 // Ignore errors reading SID state
             }
         }
@@ -889,15 +885,21 @@ export class SIDPlayer {
         const ad = this.registers[base + 5];
         const sr = this.registers[base + 6];
 
+        const waveBits = ctrl & 0xf0;
         let waveform = 'OFF';
-        if (ctrl & 0x80) waveform = 'NOISE';
-        else if (ctrl & 0x40) waveform = 'PULSE';
-        else if (ctrl & 0x20) waveform = 'SAW';
-        else if (ctrl & 0x10) waveform = 'TRI';
-        // Several waveform bits at once select a combined waveform.
-        const combined = [[0x80, 'NOI'], [0x40, 'PUL'], [0x20, 'SAW'], [0x10, 'TRI']]
-            .filter(([bit]) => ctrl & bit).map(([, name]) => name);
-        if (combined.length > 1) waveform = combined.join('+');
+        if (waveBits !== 0) {
+            if (waveBits === 0x80) waveform = 'NOISE';
+            else if (waveBits === 0x40) waveform = 'PULSE';
+            else if (waveBits === 0x20) waveform = 'SAW';
+            else if (waveBits === 0x10) waveform = 'TRI';
+            else {
+                waveform = '';
+                if (waveBits & 0x80) waveform += 'NOI';
+                if (waveBits & 0x40) waveform += (waveform ? '+PUL' : 'PUL');
+                if (waveBits & 0x20) waveform += (waveform ? '+SAW' : 'SAW');
+                if (waveBits & 0x10) waveform += (waveform ? '+TRI' : 'TRI');
+            }
+        }
 
         let envelope = 0;
         if (this.machine && this.machine.sid) {

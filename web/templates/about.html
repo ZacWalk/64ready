@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% import "_site_menu.html" as site_menu %}
 
 {% block title %}About the C64 Emulator &amp; Programming Lab | 64Ready{% endblock %}
 {% block description %}About 64Ready: a free Commodore 64 emulator and programming lab for BASIC, 6502 assembly, games, hardware exploration and SID music.{% endblock %}
 {% block heading %}About 64Ready{% endblock %}
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='site-cards/v5.css') }}">
+{{ site_menu.cards_css() }}
 {% endblock %}
 
 {% block content %}
@@ -20,8 +21,10 @@
     <div class="info-columns" data-reading="grid">
         <section class="info-column" data-reading="panel">
             <h3>Inside the machine</h3>
-            <p>Write <a href="{{ url_for('index') }}">BASIC</a> or <a href="{{ url_for('asm') }}">6502 assembly</a>
-                in the browser emulator, then watch the chips talk over the <a href="{{ url_for('hardware') }}">system bus</a>.
+            <p>The <a href="{{ url_for('index') }}">emulator</a> runs <a href="{{ url_for('index') }}#basic">BASIC</a>,
+                <a href="{{ url_for('index') }}#asm">6502 assembly</a> and <a href="{{ url_for('index') }}#games">games</a>
+                whose source you can change, and <a href="{{ url_for('index') }}#load">loads your own disks</a>.
+                Then watch the chips talk over the <a href="{{ url_for('hardware') }}">system bus</a>.
                 The <a href="{{ url_for('sid') }}">SID player</a> and <a href="{{ url_for('memmap') }}">memory map</a>
                 let you look inside the machine while it works.</p>
             <p>64Ready is still experimental. If something doesn&rsquo;t behave like a C64,

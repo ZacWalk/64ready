@@ -51,6 +51,13 @@ const CONFIG_AVERAGE = [
     ],
 ];
 
+// Derived from libsidplayfp's combined-waveform parameter sets (WEAK, AVERAGE, STRONG).
+const CONFIG_BY_STRENGTH = {
+    AVERAGE: CONFIG_AVERAGE,
+    WEAK: CONFIG_AVERAGE.map(model => model.map(cfg => ({ ...cfg, threshold: cfg.threshold * 1.05 }))),
+    STRONG: CONFIG_AVERAGE.map(model => model.map(cfg => ({ ...cfg, threshold: cfg.threshold * 0.95 })))
+};
+
 const DISTANCE_FUNCTIONS = {
     exponential: (distance, i) => Math.pow(distance, -i),
     linear: (distance, i) => 1 / (1 + i * distance),
@@ -61,14 +68,12 @@ function triXor(val) {
     return (((val & 0x800) === 0) ? val : (val ^ 0xfff)) << 1;
 }
 
-function calculatePulldown(distanceTable, topbit, pulsestrength, threshold, accumulator) {
-    const bit = new Float32Array(12);
+function calculatePulldown(distanceTable, topbit, pulsestrength, threshold, accumulator, bit, pulldown) {
     for (let i = 0; i < 12; i++) {
         bit[i] = (accumulator & (1 << i)) !== 0 ? 1 : 0;
     }
     bit[11] *= topbit;
 
-    const pulldown = new Float32Array(12);
     for (let sb = 0; sb < 12; sb++) {
         let avg = 0, n = 0;
         for (let cb = 0; cb < 12; cb++) {
@@ -117,14 +122,17 @@ class WaveformCalculator {
     }
 
     buildPulldownTable(model, cws = 'AVERAGE') {
-        const cacheKey = `${model}_${cws}`;
+        const strength = CONFIG_BY_STRENGTH[cws] ? cws : 'AVERAGE';
+        const cacheKey = `${model}_${strength}`;
         if (this.pulldownCache.has(cacheKey)) {
             return this.pulldownCache.get(cacheKey);
         }
 
         const modelIdx = model === 'MOS6581' ? 0 : 1;
-        const config = CONFIG_AVERAGE[modelIdx];
+        const config = CONFIG_BY_STRENGTH[strength][modelIdx];
         const pulldownTables = [];
+        const bitScratch = new Float32Array(12);
+        const pulldownScratch = new Float32Array(12);
 
         for (let wf = 0; wf < 5; wf++) {
             const cfg = config[wf];
@@ -139,7 +147,8 @@ class WaveformCalculator {
             const pulldownTable = new Int16Array(4096);
             for (let idx = 0; idx < 4096; idx++) {
                 pulldownTable[idx] = calculatePulldown(
-                    distanceTable, cfg.topbit, cfg.pulsestrength, cfg.threshold, idx
+                    distanceTable, cfg.topbit, cfg.pulsestrength, cfg.threshold, idx,
+                    bitScratch, pulldownScratch
                 );
             }
             pulldownTables.push(pulldownTable);

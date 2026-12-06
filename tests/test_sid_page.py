@@ -1,10 +1,13 @@
 """Exercise the SID page controller with controllable fetch/audio promises."""
 
-import re
-
 import pytest
 
-from tests.test_utils import PROJECT_ROOT, create_mini_racer_context, load_js_file
+from tests.test_utils import (
+    JS_STATIC_DIR,
+    create_mini_racer_context,
+    load_js_file,
+    strip_es6_imports_exports,
+)
 
 
 @pytest.fixture
@@ -117,10 +120,8 @@ def sid_page():
         }
         """
     )
-    template = load_js_file(PROJECT_ROOT / "web" / "templates" / "sid.html")
-    script = re.search(r"<script>\s*(.*?)</script>", template, re.DOTALL)
-    assert script is not None
-    ctx.eval(script.group(1))
+    source = strip_es6_imports_exports(load_js_file(JS_STATIC_DIR / "sid-page.js"))
+    ctx.eval(source)
     ctx.eval("ready();")
     return ctx
 
@@ -157,12 +158,30 @@ def test_song_requests_cannot_overlap(sid_page):
     assert ctx.eval("document.getElementById('song-title').textContent") == "/song1.sid"
 
 
+def test_only_the_chosen_song_is_marked_pressed(sid_page):
+    ctx = sid_page
+    pressed = "JSON.stringify(songs.map(song => song['aria-pressed']))"
+    ctx.eval("loads[0].resolve();")
+    ctx.eval("chooseSong(2);")
+    assert ctx.eval(pressed) == '["false","false","true"]'
+    ctx.eval("loads[1].resolve();")
+    # A visitor's own tune is none of the listed songs.
+    ctx.eval(
+        """
+        var picker = document.getElementById('sid-file');
+        picker.files = [{ name: 'own.sid', arrayBuffer: async () => new ArrayBuffer(0) }];
+        picker.listeners.change();
+        """
+    )
+    assert ctx.eval(pressed) == '["false","false","false"]'
+
+
 def test_failed_playback_restores_controls_and_reports_error(sid_page):
     ctx = sid_page
     ctx.eval("loads[0].resolve();")
     ctx.eval("playerInstance.failPlayback = true; chooseSong(1);")
     ctx.eval("loads[1].resolve();")
-    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25b6 PLAY"
+    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25b6 Play"
     assert not ctx.eval("document.getElementById('btn-play').disabled")
     assert "could not start" in ctx.eval(
         "document.getElementById('player-status').textContent"
@@ -188,10 +207,10 @@ def test_pending_playback_can_be_cancelled_without_an_error_banner(sid_page):
         """
     )
     assert not ctx.eval("document.getElementById('btn-play').disabled")
-    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25a0 STOP"
+    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25a0 Stop"
     ctx.eval("document.getElementById('btn-play').listeners.click();")
     assert ctx.eval("playerInstance.stopCalls") == 1
-    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25b6 PLAY"
+    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25b6 Play"
     assert ctx.eval("document.getElementById('player-status').textContent") == ""
 
 
@@ -201,7 +220,7 @@ def test_restart_resumes_after_change_track_leaves_player_stopped(sid_page):
     ctx.eval("document.getElementById('btn-play').listeners.click();")
     ctx.eval("document.getElementById('btn-restart').listeners.click();")
     assert ctx.eval("playerInstance.playCalls") == 2
-    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25a0 STOP"
+    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25a0 Stop"
 
 
 def test_track_selection_while_stopped_does_not_autoplay(sid_page):
@@ -222,7 +241,7 @@ def test_track_change_failure_is_reported_without_stopping_playback(sid_page):
         document.getElementById('track-selector').children[0].listeners.click();
         """
     )
-    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25a0 STOP"
+    assert ctx.eval("document.getElementById('btn-play').textContent") == "\u25a0 Stop"
     assert "could not" in ctx.eval(
         "document.getElementById('player-status').textContent"
     )

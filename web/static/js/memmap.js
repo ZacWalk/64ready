@@ -24,7 +24,7 @@
 // @see https://www.turbo8bit.com/
 //
 
-// Memory entries data loaded from JSON
+// Memory entries data loaded from JSON (kept pre-sorted by address)
 let memoryEntries = [];
 
 // Load memory map data
@@ -35,7 +35,7 @@ async function loadMemoryData() {
             throw new Error(`HTTP ${response.status} ${response.statusText}`);
         }
         const data = await response.json();
-        memoryEntries = data.entries || [];
+        memoryEntries = (data.entries || []).slice().sort((a, b) => a.address - b.address);
     } catch (error) {
         console.warn('Could not load memory map data:', error);
     }
@@ -82,13 +82,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         stack: 'The hardware stack occupies $0100-$01FF. The CPU pushes return addresses and saved registers here; its 8-bit stack pointer moves downward on a push and upward on a pull.',
         lowram: 'RAM used by system workspaces, the default screen at $0400, and BASIC programs beginning at $0801. In Ultimax mode, only $0000-$0FFF remains connected to onboard RAM.',
         ram: 'Onboard RAM selected for CPU reads and writes. Banking ROM out exposes the RAM underneath; it does not erase it.',
-        highram: 'This 4KB RAM area is normally available alongside BASIC and the KERNAL, making it useful for machine-code programs. It is unmapped in Ultimax mode.',
-        basic: 'The 8KB BASIC V2 interpreter. Without a 16KB or Ultimax cartridge, both LORAM and HIRAM must be high to select BASIC ROM. Writes go to the underlying RAM, not the ROM.',
-        kernal: 'The 8KB KERNAL operating system provides I/O routines, keyboard scanning and interrupt handling. HIRAM selects it except in Ultimax mode. Writes go to underlying RAM.',
-        io: 'Memory-mapped VIC-II, SID, color RAM and CIA registers, plus the cartridge I/O windows. Reads and writes access the devices rather than the RAM underneath. Some reads have side effects.',
+        highram: 'This 4 KB RAM area is normally available alongside BASIC and the KERNAL, making it useful for machine-code programs. It is unmapped in Ultimax mode.',
+        basic: 'The 8 KB BASIC V2 interpreter. Without a 16 KB or Ultimax cartridge, both LORAM and HIRAM must be high to select BASIC ROM. Writes go to the underlying RAM, not the ROM.',
+        kernal: 'The 8 KB KERNAL operating system provides I/O routines, keyboard scanning and interrupt handling. HIRAM selects it except in Ultimax mode. Writes go to underlying RAM.',
+        io: 'Memory-mapped VIC-II, SID, colour RAM and CIA registers, plus the cartridge I/O windows. Reads and writes access the devices rather than the RAM underneath. Some reads have side effects.',
         charrom: 'The CPU can read the built-in character shapes here when the PLA selects character ROM. Writes still go to RAM underneath. The VIC-II has a separate view of character ROM in banks 0 and 2.',
-        'cart-lo': 'The cartridge ROML window. In 8KB and 16KB modes it is selected when both LORAM and HIRAM are high; in Ultimax mode it is always selected. Cartridge hardware determines write behavior.',
-        'cart-hi': 'The cartridge ROMH window: $A000-$BFFF in 16KB mode when HIRAM is high, or $E000-$FFFF in Ultimax mode regardless of the CPU port. Cartridge hardware determines write behavior.',
+        'cart-lo': 'The cartridge ROML window. In 8 KB and 16 KB modes it is selected when both LORAM and HIRAM are high; in Ultimax mode it is always selected. Cartridge hardware determines write behaviour.',
+        'cart-hi': 'The cartridge ROMH window: $A000-$BFFF in 16 KB mode when HIRAM is high, or $E000-$FFFF in Ultimax mode regardless of the CPU port. Cartridge hardware determines write behaviour.',
         unmapped: 'No onboard RAM or ROM is selected here in Ultimax mode. Reads are open bus, not ordinary RAM; the observed value depends on bus activity and cartridge hardware.'
     };
 
@@ -122,6 +122,56 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     // The focus key of the cell the details panel describes
     let shownKey = null;
+    // Shared handler registry: focusKey -> { inspect, group, index } so ~430
+    // cells reuse four shared listener functions instead of allocating ~2,000 closures.
+    const cellActions = new Map();
+    let sortedEntriesSource = null;
+    let sortedEntriesCache = [];
+
+    function getSortedEntries() {
+        if (sortedEntriesSource !== memoryEntries) {
+            sortedEntriesSource = memoryEntries;
+            sortedEntriesCache = [...memoryEntries].sort((a, b) => a.address - b.address);
+        }
+        return sortedEntriesCache;
+    }
+
+    function onCellActivate(event) {
+        const button = event.currentTarget || event.target;
+        const key = button?.dataset?.focusKey;
+        const action = key ? cellActions.get(key) : null;
+        if (!action) return;
+        action.inspect();
+        markShown(key);
+    }
+
+    function onCellFocus(event) {
+        const button = event.currentTarget || event.target;
+        const key = button?.dataset?.focusKey;
+        const action = key ? cellActions.get(key) : null;
+        if (!action) return;
+        if (action.group) {
+            for (const other of action.group) other.tabIndex = other === button ? 0 : -1;
+        }
+        action.inspect();
+        markShown(key);
+    }
+
+    function onDetailKeyDown(event) {
+        const button = event.currentTarget || event.target;
+        const key = button?.dataset?.focusKey;
+        const action = key ? cellActions.get(key) : null;
+        if (!action?.group) return;
+        const { group, index } = action;
+        const target = {
+            ArrowRight: index + 1, ArrowDown: index + 1,
+            ArrowLeft: index - 1, ArrowUp: index - 1,
+            Home: 0, End: group.length - 1
+        }[event.key];
+        if (target === undefined) return;
+        event.preventDefault();
+        group[Math.max(0, Math.min(group.length - 1, target))].focus();
+    }
 
     // Initialize
     updateMemoryMap();
@@ -355,13 +405,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         button.setAttribute('aria-label', label);
         button.dataset.focusKey = key;
         button.dataset.address = address;
-        const show = () => {
-            inspect();
-            markShown(key);
-        };
-        button.addEventListener('click', show);
-        button.addEventListener('focus', show);
-        button.addEventListener('mouseenter', show);
+        cellActions.set(key, { inspect, group: null, index: -1 });
+        button.addEventListener('click', onCellActivate);
+        button.addEventListener('focus', onCellFocus);
+        button.addEventListener('mouseenter', onCellActivate);
         return button;
     }
 
@@ -496,8 +543,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         vicBankButtons.forEach(button => setActive(button, Number(button.dataset.bank) === state.vicBank));
         presetButtons.forEach(button => setActive(button, button.classList.contains('active')));
 
-        // Clear table body
+        // Clear table body and delegated cell registry
         memoryTableBody.innerHTML = '';
+        cellActions.clear();
 
         // VIC bank boundaries
         const vicBankStart = state.vicBank * 0x4000;
@@ -719,12 +767,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     // @param {Array} layout - Current memory layout for visibility filtering
     //
     function populateDetailsCells(layout) {
-        const detailContainers = document.querySelectorAll('.details-cells');
+        const detailContainers = memoryTableBody.querySelectorAll('.details-cells');
 
         // Determine which ROM regions are currently visible
         const hasBasic = layout.some(r => r.type === 'basic');
         const hasKernal = layout.some(r => r.type === 'kernal');
         const hasIO = layout.some(r => r.type === 'io');
+        const unmapped = layout.filter(r => r.type === 'unmapped');
 
         detailContainers.forEach(container => {
             const start = parseInt(container.dataset.start);
@@ -734,7 +783,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const entriesInRange = memoryEntries.filter(entry => {
                 const addr = entry.address;
                 if (addr < start || addr > end) return false;
-                if (layout.some(r => r.type === 'unmapped' && r.start <= addr && r.end >= addr)) return false;
+                if (unmapped.some(r => r.start <= addr && r.end >= addr)) return false;
 
                 // Filter based on banking - hide entries for banked-out ROMs
                 const region = entry.region;
@@ -747,33 +796,31 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
 
             // Create cells for each entry. Each row's squares are one stop in
-            // the tab order; the arrow keys, Home and End move between them.
+            // the tab order; shared handlers avoid per-cell closure allocations.
+            const target = typeof document.createDocumentFragment === 'function'
+                ? document.createDocumentFragment()
+                : container;
             const cells = entriesInRange.map(entry => {
                 const label = `${entry.hex_addr} - ${entry.name}`;
+                const key = `entry-${entry.address}-${entry.name}`;
                 const cell = createMemoryButton(
-                    'mem-cell', label, `entry-${entry.address}-${entry.name}`,
+                    'mem-cell', label, key,
                     entry.address, () => showEntryDetails(entry)
                 );
                 cell.title = label;
                 cell.tabIndex = -1;
-                container.appendChild(cell);
+                cell.addEventListener('keydown', onDetailKeyDown);
+                target.appendChild(cell);
                 return cell;
             });
             cells.forEach((cell, index) => {
-                cell.addEventListener('focus', () => {
-                    cells.forEach(other => { other.tabIndex = other === cell ? 0 : -1; });
-                });
-                cell.addEventListener('keydown', event => {
-                    const target = {
-                        ArrowRight: index + 1, ArrowDown: index + 1,
-                        ArrowLeft: index - 1, ArrowUp: index - 1,
-                        Home: 0, End: cells.length - 1
-                    }[event.key];
-                    if (target === undefined) return;
-                    event.preventDefault();
-                    cells[Math.max(0, Math.min(cells.length - 1, target))].focus();
-                });
+                const action = cellActions.get(cell.dataset.focusKey);
+                if (action) {
+                    action.group = cells;
+                    action.index = index;
+                }
             });
+            if (target !== container) container.appendChild(target);
             if (cells.length) {
                 cells[0].tabIndex = 0;
                 container.setAttribute('role', 'group');
@@ -783,15 +830,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function showVicRegionInfo(region) {
-        let desc = '';
+        let desc;
         if (region.type === 'vic-screen') {
             desc = 'This area typically contains video screen memory (40×25 characters = 1000 bytes) and sprite pointers (8 bytes at the end of screen memory). The VIC-II reads character codes from here.';
         } else if (region.type === 'charrom') {
             desc = 'In banks 0 and 2, the VIC-II sees the built-in character ROM here instead of RAM, independently of CPU banking. This provides the default character set.';
         } else if (region.type === 'vic-chars') {
-            desc = 'The character-set pointer selects 2KB of RAM in this block. Banks 1 and 3 have no built-in character ROM, so character shapes must be supplied in RAM.';
+            desc = 'The character-set pointer selects 2 KB of RAM in this block. Banks 1 and 3 have no built-in character ROM, so character shapes must be supplied in RAM.';
         } else if (region.type === 'vic-bitmap') {
-            desc = 'This 8KB area is commonly used for high-resolution bitmap graphics (8000 bytes) or sprite shape data (64 bytes per sprite × 256 possible sprites). Can also hold custom character sets.';
+            desc = 'This 8 KB area is commonly used for high-resolution bitmap graphics (8000 bytes) or sprite shape data (64 bytes per sprite × 256 possible sprites). Can also hold custom character sets.';
         } else if (region.type === 'ram') {
             desc = 'RAM visible to the VIC-II chip. The VIC always sees RAM here, regardless of CPU banking configuration (BASIC/KERNAL/I/O).';
         } else {
@@ -823,14 +870,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (hasCartHi) parts.push('CART ROMH');
 
         if (parts.length === 0) {
-            configSummary.textContent = 'ALL 64KB RAM visible';
+            configSummary.textContent = 'All 64 KB of RAM visible';
         } else {
             configSummary.textContent = parts.join(' + ') + ' visible';
         }
 
         // Add special mode indicators
         if (state.game && !state.exrom) {
-            configSummary.textContent = 'ULTIMAX MODE - ' + configSummary.textContent;
+            configSummary.textContent = 'Ultimax mode: ' + configSummary.textContent;
         }
     }
 
@@ -970,7 +1017,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const text = query.trim();
         if (!text) return;
         const upper = text.toUpperCase();
-        const sorted = [...memoryEntries].sort((a, b) => a.address - b.address);
+        const sorted = getSortedEntries();
         const atAddress = address => sorted.find(candidate => candidate.address === address)
             ?? sorted.find(candidate => candidate.address <= address
                 && (candidate.address_end ?? candidate.address) >= address);

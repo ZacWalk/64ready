@@ -1,15 +1,17 @@
-"""Verify browser-wrapper boot/load contracts against the actual C64 machine."""
+"""Verify the emulator page's mode controllers against the actual C64 machine.
 
-import re
+The BASIC, ASSEMBLY and GAMES modes (lab/basic-mode.js, lab/asm-mode.js)
+are built here as the page builds them, with stand-ins for the DOM, the
+editor and the sample library. The fixtures expose each controller's
+functions and state under the names the tests use.
+"""
 
 import pytest
 
 from tests.test_utils import (
-    PROJECT_ROOT,
+    JS_STATIC_DIR,
     create_crt_context,
-    load_js_file,
     load_js_modules,
-    strip_es6_imports_exports,
 )
 
 
@@ -53,17 +55,22 @@ def lab_document(lab):
     ctx.eval(
         """
         var elements = new Map();
-        document.getElementById = function(id) {
-            if (!elements.has(id)) elements.set(id, {
-                value: '', textContent: '', listeners: {},
+        function fakeElement(id) {
+            return {
+                id, value: '', textContent: '', listeners: {}, dataset: {},
                 classList: { add() {}, remove() {}, toggle() {} },
                 style: { setProperty() {} },
                 getContext() { return {}; },
                 addEventListener(name, listener) { (this.listeners[name] ||= []).push(listener); },
                 setAttribute() {},
                 scrollIntoView() {},
-                focus() {}
-            });
+                focus() {},
+                querySelector(selector) { return document.getElementById(selector); },
+                querySelectorAll() { return []; }
+            };
+        }
+        document.getElementById = function(id) {
+            if (!elements.has(id)) elements.set(id, fakeElement(id));
             return elements.get(id);
         };
         document.addEventListener = () => {};
@@ -91,53 +98,65 @@ def lab_document(lab):
             showInfo(message) { this.info = message; }
         };
         var ExampleLibrary = class {
-            async populate() {}
-            all() { return [{ id: 'loop', demo: true }, { id: 'direct', direct: true }]; }
+            all() { return [{ id: 'loop' }, { id: 'direct', direct: true }]; }
             get(id) { return { direct: id === 'direct' }; }
             async select(id) {
                 return { example: this.get(id), source: id === 'direct' ? 'PRINT 1' : '10 END' };
             }
         };
         // Page tools that only arrange DOM are covered by their own tests.
-        var attachScreenTools = () => {};
         var restoredProgram = null;
-        var attachProgramFiles = () => ({ restore: async () => restoredProgram });
-        var attachProgramView = () => ({});
-        var galleries = [];
-        var SampleGallery = class {
-            constructor(root, options) { this.options = options; this.active = null; galleries.push(this); }
-            setActive(id) { this.active = id; }
-        };
-        var DemoReel = class {
-            constructor(options) { this.options = options; this.ids = []; this.active = false; }
-            start() { this.active = true; }
-            next() {}
-            stop() { this.active = false; }
-        };
+        var keptDraft = false;
+        var attachProgramFiles = () => ({
+            restore: async () => restoredProgram,
+            keepDraft() { keptDraft = true; }
+        });
+        var attachProgramView = () => ({ setActive() {} });
         var MemoryViewer = class {
             constructor() { this.refreshes = 0; }
             refresh() { this.refreshes++; }
             setAddress(address) { this.address = address; }
         };
+        var examples = new ExampleLibrary();
+        var status = document.getElementById('emulator-status');
+        // A controller's state, read by the tests under these names.
+        function exposeState(readers) {
+            for (const [name, read] of Object.entries(readers)) {
+                Object.defineProperty(globalThis, name, { get: read, configurable: true });
+            }
+        }
         """
     )
     load_js_modules(ctx, ["basic-tokenizer.js"])
     return ctx
 
 
-def load_lab_page(ctx, filename):
-    template = load_js_file(PROJECT_ROOT / "web" / "templates" / filename)
-    script = re.search(r'<script type="module">\s*(.*?)</script>', template, re.DOTALL)
-    assert script is not None
-    ctx.eval(strip_es6_imports_exports(script.group(1)))
-
-
 @pytest.fixture
 def basic_page(lab_document):
     ctx = lab_document
-    load_lab_page(ctx, "index.html")
+    load_js_modules(ctx, ["lab/basic-mode.js"], JS_STATIC_DIR)
     ctx.eval(
         """
+        var basic = createBasicMode({
+            emulator, examples, status,
+            select: document.getElementById('sampleSelect'),
+            caption: document.getElementById('basicCaption'),
+            editorHost: document.getElementById('basic-editor'),
+            programViewRoot: document.getElementById('programView'),
+            defaultSample: 'helloWorld',
+            ask: confirm,
+            createEditor: () => new CodeEditor(),
+            attachFiles: attachProgramFiles,
+            attachView: attachProgramView
+        });
+        var editor = basic.editor;
+        var loadBasicProgram = result => basic.loadBasicProgram(result);
+        var loadSelectedSample = options => basic.loadSelectedSample(options);
+        var initExamples = sample => basic.init(sample);
+        // As the page's RUN button and Reset button do.
+        window.typeCommand = text => basic.typeCommand(text);
+        window.resetEmulator = () => { basic.cancel(); emulator.reset(); };
+        initExamples();
         var program = new Uint8Array([1, 8, 7, 8, 10, 0, 0x80, 0, 0, 0]);
         var compiled = { bytes: program, errors: [] };
         """
@@ -145,39 +164,82 @@ def basic_page(lab_document):
     return ctx
 
 
+def build_asm_mode(ctx, options=""):
+    load_js_modules(ctx, ["assembler.js", "debugger.js"])
+    load_js_modules(ctx, ["lab/asm-mode.js"], JS_STATIC_DIR)
+    ctx.eval(
+        f"""
+        var asm = createAsmMode({{
+            emulator, examples, status,
+            picker: document.getElementById('sampleSelect'),
+            caption: document.getElementById('asmCaption'),
+            editorHost: document.getElementById('asm-editor'),
+            monitorRoot: document.getElementById('monitor'),
+            memoryViewer: new MemoryViewer(),
+            ask: confirm,
+            createEditor: () => new CodeEditor(),
+            attachFiles: attachProgramFiles,
+            requestFrame: () => 1,
+            cancelFrame: () => {{}},
+            {options}
+        }});
+        var editor = asm.editor;
+        var assembleAndRun = () => asm.assembleAndRun();
+        var debuggerStep = () => asm.debuggerStep();
+        var renderCpuState = () => asm.renderCpuState();
+        var loadSelectedSample = options => asm.loadSelectedSample(options);
+        var runSample = (id, options) => asm.runSample(id, options);
+        exposeState({{
+            isDebugMode: () => asm.state.isDebugMode,
+            trapsInstalled: () => asm.state.trapsInstalled,
+            currentSourceMap: () => asm.state.currentSourceMap,
+            debugger_: () => asm.state.debugger,
+            currentExampleKey: () => asm.currentExampleKey
+        }});
+        asm.init();
+        """
+    )
+
+
 @pytest.fixture
 def asm_page(lab_document):
     ctx = lab_document
-    load_js_modules(ctx, ["assembler.js", "debugger.js"])
-    load_lab_page(ctx, "asm.html")
-    ctx.eval("bootUntilReady(); emulator.pause(); emulator.machine.cpu.P |= 4;")
+    build_asm_mode(ctx)
+    # Pause inside the KERNAL's interrupt handler, with I set, as a frame can
+    # end there: frames end at raster line 0, while the KERNAL's 60 Hz timer
+    # interrupt runs on its own clock.
+    ctx.eval(
+        """
+        bootUntilReady();
+        emulator.pause();
+        emulator.machine.cpu.triggerIRQ();
+        for (let n = 0; n < 50 && emulator.machine.cpu.PC !== 0xEA31; n++) {
+            emulator.machine.cpu.step();
+        }
+        """
+    )
     return ctx
 
 
 @pytest.fixture
 def games_page(lab_document):
-    """The Assembly Lab with the options games.html gives it."""
+    """The GAMES mode: the ASSEMBLY controller with the options the page gives it."""
     ctx = lab_document
-    load_js_modules(ctx, ["assembler.js", "debugger.js"])
     ctx.eval(
         """
-        document.getElementById('asmLab').dataset = {
-            joystick: '2', resetOnRun: '', soundOnRun: ''
-        };
-        // Pressing the sound button turns the sound on.
-        var soundPresses = 0;
-        document.getElementById('muteBtn').click = () => {
-            soundPresses++;
-            emulator.audioEnabled = true;
-        };
+        var focused = false;
+        var soundRequests = 0;
+        var sound = { turnOnForRun() { soundRequests++; } };
         """
     )
-    load_lab_page(ctx, "asm.html")
+    build_asm_mode(
+        ctx,
+        "name: 'games', resetOnRun: true, focusScreenOnRun: true, sound,"
+        " focusScreen: () => { focused = true; }",
+    )
     ctx.eval(
         """
         bootUntilReady();
-        var focused = false;
-        emulator.canvas.focus = () => { focused = true; };
         examples.select = async id => ({
             example: {}, source: 'ORG $C000\\nLOOP INC $D020\\n    JMP LOOP'
         });
@@ -349,33 +411,16 @@ def test_slow_sample_response_preserves_edits_made_while_loading(basic_page):
     assert "kept" in ctx.eval("document.getElementById('emulator-status').textContent")
 
 
-def test_slow_initial_sample_index_preserves_custom_source(basic_page):
-    ctx = basic_page
-    ctx.eval(
-        """
-        var finishIndex;
-        examples.populate = () => new Promise(resolve => { finishIndex = resolve; });
-        editor.setValue('');
-        initExamples();
-        editor.setValue('10 PRINT "CUSTOM"');
-        finishIndex();
-        """
-    )
-    assert ctx.eval("editor.getValue()") == '10 PRINT "CUSTOM"'
-    assert ctx.eval("document.getElementById('sampleSelect').value") == ""
-
-
-def test_gallery_runs_a_sample_like_choosing_it_and_pressing_run(basic_page):
+def test_playing_a_sample_runs_it_like_choosing_it_and_pressing_run(basic_page):
     ctx = basic_page
     ctx.eval(
         """
         bootUntilReady();
         var generation = emulator.bootGeneration;
-        galleries[0].options.onRun('loop');
+        basic.playSample('loop');
         """
     )
     assert ctx.eval("document.getElementById('sampleSelect').value") == "loop"
-    assert ctx.eval("galleries[0].active") == "loop"
     # A numbered sample runs on a freshly reset C64, as the editor's Run does.
     assert ctx.eval("emulator.bootGeneration") == ctx.eval("generation + 1")
     ctx.eval("bootUntilReady();")
@@ -389,7 +434,7 @@ def test_samples_ask_before_replacing_the_visitors_code(basic_page):
         """
         editor.setValue('10 PRINT "MINE"');
         confirmAnswer = false;
-        galleries[0].options.onRun('loop');
+        basic.playSample('loop');
         document.getElementById('sampleSelect').value = 'direct';
         loadSelectedSample();
         """
@@ -399,71 +444,45 @@ def test_samples_ask_before_replacing_the_visitors_code(basic_page):
     assert ctx.eval("document.getElementById('sampleSelect').value") == "helloWorld"
 
 
-def test_demo_reel_plays_the_demo_samples_until_the_visitor_takes_over(basic_page):
-    ctx = basic_page
-    assert ctx.eval("JSON.stringify(demoReel.ids)") == '["loop"]'
-    ctx.eval("demoReel.start(); editor.setValue('10 REM MY TURN');")
-    assert not ctx.eval("demoReel.active")
-    ctx.eval("demoReel.start(); window.resetEmulator();")
-    assert not ctx.eval("demoReel.active")
-    # The reel's own sample loads must not stop it.
-    ctx.eval("demoReel.start(); demoReel.options.play('loop');")
-    assert ctx.eval("demoReel.active")
-    assert ctx.eval("editor.getValue()") == "10 END"
-
-
-def test_editing_while_the_reel_fetches_a_sample_stops_it_and_keeps_the_code(
-    basic_page,
-):
+def test_a_program_named_in_the_address_is_shown_and_the_draft_kept(basic_page):
     ctx = basic_page
     ctx.eval(
         """
-        var finishSample;
-        examples.select = () => new Promise(resolve => { finishSample = resolve; });
-        demoReel.start();
-        var reelOutcome = 'pending';
-        demoReel.options.play('loop').then(
-            () => { reelOutcome = 'played'; },
-            error => { reelOutcome = error.message; });
-        editor.setValue('10 REM MY OWN CODE');
+        restoredProgram = 'Welcome back! Your last program has been restored.';
+        editor.setValue('');
+        initExamples('direct');
         """
     )
-    assert not ctx.eval("demoReel.active")
-    ctx.eval("finishSample({ example: {}, source: '10 END' });")
-    assert ctx.eval("editor.getValue()") == "10 REM MY OWN CODE"
-    # The reel is told the sample never loaded, so it cannot start its clock.
-    assert "did not load" in ctx.eval("reelOutcome")
+    assert ctx.eval("editor.getValue()") == "PRINT 1"
+    assert ctx.eval("document.getElementById('sampleSelect').value") == "direct"
+    assert ctx.eval("keptDraft")
 
 
-def test_choosing_a_sample_while_the_reel_fetches_one_stops_the_reel(basic_page):
+def test_direct_commands_reset_a_machine_a_game_owns(basic_page):
     ctx = basic_page
     ctx.eval(
         """
-        examples.select = () => new Promise(() => {});
-        demoReel.start();
-        demoReel.options.play('loop');
+        bootUntilReady();
         document.getElementById('sampleSelect').value = 'direct';
         loadSelectedSample();
         """
     )
-    assert not ctx.eval("demoReel.active")
-
-
-def test_dropping_a_file_on_the_screen_stops_the_demo_reel(basic_page):
-    # The emulator's own drop handler stops propagation, so the reel has to
-    # listen on the screen itself.
-    ctx = basic_page
     ctx.eval(
-        """(() => {
-            demoReel.start();
-            const drop = {
-                preventDefault() {}, stopPropagation() {}, dataTransfer: { files: [] }
-            };
-            for (const listener of emulator.canvas.listeners.drop) listener(drop);
-        })()"""
+        """
+        editor.setValue('PRINT 1');
+        emulator.takenOver = true;
+        var generation = emulator.bootGeneration;
+        loadBasicProgram({ bytes: [], errors: [] });
+        """
     )
-    assert ctx.eval("emulator.canvas.listeners.drop.length") == 2
-    assert not ctx.eval("demoReel.active")
+    # BASIC is not listening while a game runs, so the C64 starts afresh.
+    assert ctx.eval("emulator.bootGeneration") == ctx.eval("generation + 1")
+    ctx.eval("bootUntilReady();")
+    assert not ctx.eval("emulator.takenOver")
+    assert (
+        ctx.eval("String.fromCharCode(...emulator.typingQueue.map(item => item.code))")
+        == "PRINT 1\r"
+    )
 
 
 def test_assembly_stack_changes_do_not_resume_execution(asm_page):
@@ -503,6 +522,14 @@ def test_external_machine_reset_clears_assembly_debug_state(asm_page):
     assert not ctx.eval("isDebugMode || emulator.paused")
 
 
+def test_stepping_opens_the_monitor(asm_page):
+    # Narrow screens start with it closed.
+    ctx = asm_page
+    ctx.eval("document.getElementById('monitor').open = false;")
+    ctx.eval("editor.setValue('ORG $C000\\nNOP\\nRTS'); debuggerStep();")
+    assert ctx.eval("document.getElementById('monitor').open === true")
+
+
 def test_a_sample_asks_before_replacing_edited_code(asm_page):
     ctx = asm_page
     ctx.eval(
@@ -522,8 +549,22 @@ def test_a_sample_asks_before_replacing_edited_code(asm_page):
     assert ctx.eval("confirmations.length") == 2
 
 
-def test_the_games_lab_uses_joystick_two(games_page):
-    assert games_page.eval("emulator.activeJoystick") == 2
+def test_assembly_runs_reset_a_machine_a_game_owns(asm_page):
+    ctx = asm_page
+    ctx.eval(
+        """
+        emulator.takenOver = true;
+        var generation = emulator.bootGeneration;
+        editor.setValue('ORG $C000\\nLOOP JMP LOOP');
+        assembleAndRun();
+        """
+    )
+    assert ctx.eval("emulator.bootGeneration") == ctx.eval("generation + 1")
+    assert ctx.eval("emulator.fastBoot")
+    ctx.eval("bootUntilReady();")
+    assert ctx.eval("emulator.machine.cpu.PC") == 0xC000
+    # An assembly program does not own the machine the way a game does.
+    assert not ctx.eval("emulator.takenOver")
 
 
 def test_a_play_button_runs_its_game_on_a_freshly_booted_c64(games_page):
@@ -537,25 +578,21 @@ def test_a_play_button_runs_its_game_on_a_freshly_booted_c64(games_page):
     ctx.eval("emulator.machine.runFrame();")
     assert 0xC000 <= ctx.eval("emulator.machine.cpu.PC") < 0xC006
     assert ctx.eval("currentSourceMap !== null && debugger_.codeBytes !== null")
-    # The keys go to the screen, and the sound came on once.
+    # The keys go to the screen, the sound was asked for (from inside the
+    # click, as browsers require), and the game owns the machine until
+    # something resets it.
     assert ctx.eval("focused")
-    assert ctx.eval("soundPresses") == 1
-    ctx.eval("assembleAndRun(); bootUntilReady();")
-    assert ctx.eval("soundPresses") == 1
+    assert ctx.eval("soundRequests") >= 1
+    assert ctx.eval("emulator.takenOver")
 
 
-def test_the_games_lab_leaves_sound_off_for_a_visitor_who_chose_it(games_page):
+def test_a_game_linked_from_the_address_starts_without_sound(games_page):
+    # Browsers only start sound from a click, so a game that opens with the
+    # page plays silently until the visitor asks.
     ctx = games_page
-    ctx.eval(
-        """
-        for (const listener of document.getElementById('muteBtn').listeners.click) {
-            listener();
-        }
-        emulator.audioEnabled = false;
-        runSample('nova');
-        """
-    )
-    assert ctx.eval("soundPresses") == 0
+    ctx.eval("runSample('nova', { withSound: false }); bootUntilReady();")
+    assert ctx.eval("currentExampleKey") == "nova"
+    assert ctx.eval("soundRequests") == 0
 
 
 def test_basic_errors_are_marked_in_the_editor_without_resetting(basic_page):

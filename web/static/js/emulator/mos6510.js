@@ -54,9 +54,20 @@ export class MOS6510 {
         // IRQ/NMI flags
         this.irqPending = false;
         this.nmiPending = false;
+        // CLI/PLP clear I after the 6502 samples the IRQ line, so the next
+        // instruction executes before a pending IRQ is serviced.
+        this.irqDelay = false;
 
         // Halt flag for JAM instructions
         this.halted = false;
+
+        // Optional hook (cpu) => boolean, consulted before each instruction
+        // fetched at $E000-$FFFF. It returns true when it carried out the
+        // routine at PC itself (moving PC and adding cycles), as the virtual
+        // disk drive does for the KERNAL's serial-bus routines. Installed by
+        // C64Machine.attachDrive(); the address test keeps it off the path
+        // of everything outside the KERNAL's range.
+        this.trap = null;
     }
 
     //
@@ -72,6 +83,7 @@ export class MOS6510 {
         this.halted = false;
         this.irqPending = false;
         this.nmiPending = false;
+        this.irqDelay = false;
 
         // Load reset vector
         this.PC = this.read(0xfffc) | (this.read(0xfffd) << 8);
@@ -89,6 +101,15 @@ export class MOS6510 {
     //
     write(addr, value) {
         this.bus.write(addr & 0xffff, value & 0xff);
+    }
+
+    //
+    // Fetch next instruction/operand byte with 16-bit PC wraparound
+    //
+    fetch() {
+        const value = this.read(this.PC);
+        this.PC = (this.PC + 1) & 0xffff;
+        return value;
     }
 
     //
@@ -142,11 +163,14 @@ export class MOS6510 {
     // Handle interrupts
     //
     handleInterrupt() {
+        const delay = this.irqDelay;
+        this.irqDelay = false;
+
         if (this.nmiPending) {
             this.nmiPending = false;
             this.push((this.PC >> 8) & 0xff);
             this.push(this.PC & 0xff);
-            this.push(this.P & ~FLAG_B);
+            this.push((this.P | 0x20) & ~FLAG_B);
             this.P |= FLAG_I;
             const vectorLo = this.read(0xfffa);
             const vectorHi = this.read(0xfffb);
@@ -156,10 +180,10 @@ export class MOS6510 {
             return true;
         }
 
-        if (this.irqPending && !(this.P & FLAG_I)) {
+        if (this.irqPending && !(this.P & FLAG_I) && !delay) {
             this.push((this.PC >> 8) & 0xff);
             this.push(this.PC & 0xff);
-            this.push(this.P & ~FLAG_B);
+            this.push((this.P | 0x20) & ~FLAG_B);
             this.P |= FLAG_I;
             this.PC = this.read(0xfffe) | (this.read(0xffff) << 8);
             this.cycles += 7;
@@ -183,8 +207,12 @@ export class MOS6510 {
             return this.cycles - startCycles;
         }
 
+        if (this.trap !== null && this.PC >= 0xE000 && this.trap(this)) {
+            return this.cycles - startCycles;
+        }
+
         // Fetch opcode
-        const opcode = this.read(this.PC++);
+        const opcode = this.fetch();
 
         // Execute instruction
         this.executeOpcode(opcode);
@@ -203,7 +231,7 @@ export class MOS6510 {
             // ORA
             case 0x01: this.ora(this.addrIndirectX()); this.cycles += 6; break;
             case 0x05: this.ora(this.addrZeroPage()); this.cycles += 3; break;
-            case 0x09: this.ora(this.addrImmediate()); this.cycles += 2; break;
+            case 0x09: this.A = this.setNZ(this.A | this.fetch()); this.cycles += 2; break;
             case 0x0d: this.ora(this.addrAbsolute()); this.cycles += 4; break;
             case 0x11: this.ora(this.addrIndirectY()); break;
             case 0x15: this.ora(this.addrZeroPageX()); this.cycles += 4; break;
@@ -232,7 +260,7 @@ export class MOS6510 {
             // AND
             case 0x21: this.and(this.addrIndirectX()); this.cycles += 6; break;
             case 0x25: this.and(this.addrZeroPage()); this.cycles += 3; break;
-            case 0x29: this.and(this.addrImmediate()); this.cycles += 2; break;
+            case 0x29: this.A = this.setNZ(this.A & this.fetch()); this.cycles += 2; break;
             case 0x2d: this.and(this.addrAbsolute()); this.cycles += 4; break;
             case 0x31: this.and(this.addrIndirectY()); break;
             case 0x35: this.and(this.addrZeroPageX()); this.cycles += 4; break;
@@ -265,7 +293,7 @@ export class MOS6510 {
             // EOR
             case 0x41: this.eor(this.addrIndirectX()); this.cycles += 6; break;
             case 0x45: this.eor(this.addrZeroPage()); this.cycles += 3; break;
-            case 0x49: this.eor(this.addrImmediate()); this.cycles += 2; break;
+            case 0x49: this.A = this.setNZ(this.A ^ this.fetch()); this.cycles += 2; break;
             case 0x4d: this.eor(this.addrAbsolute()); this.cycles += 4; break;
             case 0x51: this.eor(this.addrIndirectY()); break;
             case 0x55: this.eor(this.addrZeroPageX()); this.cycles += 4; break;
@@ -290,7 +318,11 @@ export class MOS6510 {
             case 0x50: this.branch(!(this.P & FLAG_V)); break;
 
             // CLI
-            case 0x58: this.P &= ~FLAG_I; this.cycles += 2; break;
+            case 0x58:
+                if (this.P & FLAG_I) this.irqDelay = true;
+                this.P &= ~FLAG_I;
+                this.cycles += 2;
+                break;
 
             // RTS
             case 0x60: this.rts(); break;
@@ -298,7 +330,7 @@ export class MOS6510 {
             // ADC
             case 0x61: this.adc(this.addrIndirectX()); this.cycles += 6; break;
             case 0x65: this.adc(this.addrZeroPage()); this.cycles += 3; break;
-            case 0x69: this.adc(this.addrImmediate()); this.cycles += 2; break;
+            case 0x69: this.adcValue(this.fetch()); this.cycles += 2; break;
             case 0x6d: this.adc(this.addrAbsolute()); this.cycles += 4; break;
             case 0x71: this.adc(this.addrIndirectY()); break;
             case 0x75: this.adc(this.addrZeroPageX()); this.cycles += 4; break;
@@ -356,7 +388,7 @@ export class MOS6510 {
             case 0x9a: this.SP = this.X; this.cycles += 2; break;
 
             // LDY
-            case 0xa0: this.Y = this.setNZ(this.read(this.addrImmediate())); this.cycles += 2; break;
+            case 0xa0: this.Y = this.setNZ(this.fetch()); this.cycles += 2; break;
             case 0xa4: this.Y = this.setNZ(this.read(this.addrZeroPage())); this.cycles += 3; break;
             case 0xac: this.Y = this.setNZ(this.read(this.addrAbsolute())); this.cycles += 4; break;
             case 0xb4: this.Y = this.setNZ(this.read(this.addrZeroPageX())); this.cycles += 4; break;
@@ -365,7 +397,7 @@ export class MOS6510 {
             // LDA
             case 0xa1: this.A = this.setNZ(this.read(this.addrIndirectX())); this.cycles += 6; break;
             case 0xa5: this.A = this.setNZ(this.read(this.addrZeroPage())); this.cycles += 3; break;
-            case 0xa9: this.A = this.setNZ(this.read(this.addrImmediate())); this.cycles += 2; break;
+            case 0xa9: this.A = this.setNZ(this.fetch()); this.cycles += 2; break;
             case 0xad: this.A = this.setNZ(this.read(this.addrAbsolute())); this.cycles += 4; break;
             case 0xb1: this.A = this.setNZ(this.read(this.addrIndirectY())); break;
             case 0xb5: this.A = this.setNZ(this.read(this.addrZeroPageX())); this.cycles += 4; break;
@@ -373,7 +405,7 @@ export class MOS6510 {
             case 0xbd: this.A = this.setNZ(this.read(this.addrAbsoluteX())); break;
 
             // LDX
-            case 0xa2: this.X = this.setNZ(this.read(this.addrImmediate())); this.cycles += 2; break;
+            case 0xa2: this.X = this.setNZ(this.fetch()); this.cycles += 2; break;
             case 0xa6: this.X = this.setNZ(this.read(this.addrZeroPage())); this.cycles += 3; break;
             case 0xae: this.X = this.setNZ(this.read(this.addrAbsolute())); this.cycles += 4; break;
             case 0xb6: this.X = this.setNZ(this.read(this.addrZeroPageY())); this.cycles += 4; break;
@@ -395,14 +427,14 @@ export class MOS6510 {
             case 0xba: this.X = this.setNZ(this.SP); this.cycles += 2; break;
 
             // CPY
-            case 0xc0: this.cmp(this.Y, this.read(this.addrImmediate())); this.cycles += 2; break;
+            case 0xc0: this.cmp(this.Y, this.fetch()); this.cycles += 2; break;
             case 0xc4: this.cmp(this.Y, this.read(this.addrZeroPage())); this.cycles += 3; break;
             case 0xcc: this.cmp(this.Y, this.read(this.addrAbsolute())); this.cycles += 4; break;
 
             // CMP
             case 0xc1: this.cmp(this.A, this.read(this.addrIndirectX())); this.cycles += 6; break;
             case 0xc5: this.cmp(this.A, this.read(this.addrZeroPage())); this.cycles += 3; break;
-            case 0xc9: this.cmp(this.A, this.read(this.addrImmediate())); this.cycles += 2; break;
+            case 0xc9: this.cmp(this.A, this.fetch()); this.cycles += 2; break;
             case 0xcd: this.cmp(this.A, this.read(this.addrAbsolute())); this.cycles += 4; break;
             case 0xd1: this.cmp(this.A, this.read(this.addrIndirectY())); break;
             case 0xd5: this.cmp(this.A, this.read(this.addrZeroPageX())); this.cycles += 4; break;
@@ -428,15 +460,15 @@ export class MOS6510 {
             case 0xd8: this.P &= ~FLAG_D; this.cycles += 2; break;
 
             // CPX
-            case 0xe0: this.cmp(this.X, this.read(this.addrImmediate())); this.cycles += 2; break;
+            case 0xe0: this.cmp(this.X, this.fetch()); this.cycles += 2; break;
             case 0xe4: this.cmp(this.X, this.read(this.addrZeroPage())); this.cycles += 3; break;
             case 0xec: this.cmp(this.X, this.read(this.addrAbsolute())); this.cycles += 4; break;
 
             // SBC
             case 0xe1: this.sbc(this.addrIndirectX()); this.cycles += 6; break;
             case 0xe5: this.sbc(this.addrZeroPage()); this.cycles += 3; break;
-            case 0xe9: this.sbc(this.addrImmediate()); this.cycles += 2; break;
-            case 0xeb: this.sbc(this.addrImmediate()); this.cycles += 2; break; // Undocumented
+            case 0xe9: this.sbcValue(this.fetch()); this.cycles += 2; break;
+            case 0xeb: this.sbcValue(this.fetch()); this.cycles += 2; break; // Undocumented
             case 0xed: this.sbc(this.addrAbsolute()); this.cycles += 4; break;
             case 0xf1: this.sbc(this.addrIndirectY()); break;
             case 0xf5: this.sbc(this.addrZeroPageX()); this.cycles += 4; break;
@@ -465,15 +497,15 @@ export class MOS6510 {
             case 0x1a: case 0x3a: case 0x5a: case 0x7a: case 0xda: case 0xfa:
                 this.cycles += 2; break;
             case 0x04: case 0x44: case 0x64:
-                this.PC++; this.cycles += 3; break;
+                this.PC = (this.PC + 1) & 0xffff; this.cycles += 3; break;
             case 0x0c:
-                this.PC += 2; this.cycles += 4; break;
+                this.PC = (this.PC + 2) & 0xffff; this.cycles += 4; break;
             case 0x14: case 0x34: case 0x54: case 0x74: case 0xd4: case 0xf4:
-                this.PC++; this.cycles += 4; break;
+                this.PC = (this.PC + 1) & 0xffff; this.cycles += 4; break;
             case 0x1c: case 0x3c: case 0x5c: case 0x7c: case 0xdc: case 0xfc:
                 this.addrAbsoluteX(); break;
             case 0x80: case 0x82: case 0x89: case 0xc2: case 0xe2:
-                this.PC++; this.cycles += 2; break;
+                this.PC = (this.PC + 1) & 0xffff; this.cycles += 2; break;
 
             // Undocumented ANC (AND #imm, then copy bit 7 into carry)
             case 0x0b: case 0x2b: {
@@ -553,18 +585,66 @@ export class MOS6510 {
             case 0x8f: this.write(this.addrAbsolute(), this.A & this.X); this.cycles += 4; break;
             case 0x97: this.write(this.addrZeroPageY(), this.A & this.X); this.cycles += 4; break;
 
-            // Undocumented SHY (store Y & (high byte + 1))
-            case 0x9c: { const addr = this.addrAbsoluteXStore(); this.write(addr, this.Y & ((addr >> 8) + 1)); this.cycles += 5; break; }
+            // Undocumented SHY (store Y & (base high byte + 1); on page cross,
+            // the written value also becomes the high byte of the target address)
+            case 0x9c: {
+                const lo = this.fetch();
+                const hi = this.fetch();
+                const val = this.Y & ((hi + 1) & 0xff);
+                const sumLo = lo + this.X;
+                const targetHi = sumLo > 0xff ? val : hi;
+                this.write((targetHi << 8) | (sumLo & 0xff), val);
+                this.cycles += 5;
+                break;
+            }
 
-            // Undocumented SHX (store X & (high byte + 1))
-            case 0x9e: { const addr = this.addrAbsoluteYStore(); this.write(addr, this.X & ((addr >> 8) + 1)); this.cycles += 5; break; }
+            // Undocumented SHX (store X & (base high byte + 1))
+            case 0x9e: {
+                const lo = this.fetch();
+                const hi = this.fetch();
+                const val = this.X & ((hi + 1) & 0xff);
+                const sumLo = lo + this.Y;
+                const targetHi = sumLo > 0xff ? val : hi;
+                this.write((targetHi << 8) | (sumLo & 0xff), val);
+                this.cycles += 5;
+                break;
+            }
 
-            // Undocumented TAS/SHS (A & X -> SP, then store A & X & (high byte + 1))
-            case 0x9b: { this.SP = this.A & this.X; const addr = this.addrAbsoluteYStore(); this.write(addr, this.SP & ((addr >> 8) + 1)); this.cycles += 5; break; }
+            // Undocumented TAS/SHS (A & X -> SP, then store SP & (base high byte + 1))
+            case 0x9b: {
+                this.SP = this.A & this.X;
+                const lo = this.fetch();
+                const hi = this.fetch();
+                const val = this.SP & ((hi + 1) & 0xff);
+                const sumLo = lo + this.Y;
+                const targetHi = sumLo > 0xff ? val : hi;
+                this.write((targetHi << 8) | (sumLo & 0xff), val);
+                this.cycles += 5;
+                break;
+            }
 
-            // Undocumented SHA/AHX (store A & X & (high byte + 1))
-            case 0x93: { const addr = this.addrIndirectYStore(); this.write(addr, this.A & this.X & ((addr >> 8) + 1)); this.cycles += 6; break; }
-            case 0x9f: { const addr = this.addrAbsoluteYStore(); this.write(addr, this.A & this.X & ((addr >> 8) + 1)); this.cycles += 5; break; }
+            // Undocumented SHA/AHX (store A & X & (base high byte + 1))
+            case 0x93: {
+                const ptr = this.fetch();
+                const lo = this.read(ptr);
+                const hi = this.read((ptr + 1) & 0xff);
+                const val = this.A & this.X & ((hi + 1) & 0xff);
+                const sumLo = lo + this.Y;
+                const targetHi = sumLo > 0xff ? val : hi;
+                this.write((targetHi << 8) | (sumLo & 0xff), val);
+                this.cycles += 6;
+                break;
+            }
+            case 0x9f: {
+                const lo = this.fetch();
+                const hi = this.fetch();
+                const val = this.A & this.X & ((hi + 1) & 0xff);
+                const sumLo = lo + this.Y;
+                const targetHi = sumLo > 0xff ? val : hi;
+                this.write((targetHi << 8) | (sumLo & 0xff), val);
+                this.cycles += 5;
+                break;
+            }
 
             // Undocumented DCP (DEC + CMP)
             case 0xc3: this.dcp(this.addrIndirectX()); this.cycles += 8; break;
@@ -638,30 +718,32 @@ export class MOS6510 {
     // Addressing modes
 
     addrImmediate() {
-        return this.PC++;
+        const addr = this.PC;
+        this.PC = (this.PC + 1) & 0xffff;
+        return addr;
     }
 
     addrZeroPage() {
-        return this.read(this.PC++);
+        return this.fetch();
     }
 
     addrZeroPageX() {
-        return (this.read(this.PC++) + this.X) & 0xff;
+        return (this.fetch() + this.X) & 0xff;
     }
 
     addrZeroPageY() {
-        return (this.read(this.PC++) + this.Y) & 0xff;
+        return (this.fetch() + this.Y) & 0xff;
     }
 
     addrAbsolute() {
-        const lo = this.read(this.PC++);
-        const hi = this.read(this.PC++);
+        const lo = this.fetch();
+        const hi = this.fetch();
         return (hi << 8) | lo;
     }
 
     addrAbsoluteX() {
-        const lo = this.read(this.PC++);
-        const hi = this.read(this.PC++);
+        const lo = this.fetch();
+        const hi = this.fetch();
         const addr = ((hi << 8) | lo) + this.X;
         if ((addr & 0xff00) !== (hi << 8)) {
             this.cycles++; // Page boundary crossing
@@ -671,14 +753,14 @@ export class MOS6510 {
     }
 
     addrAbsoluteXStore() {
-        const lo = this.read(this.PC++);
-        const hi = this.read(this.PC++);
+        const lo = this.fetch();
+        const hi = this.fetch();
         return (((hi << 8) | lo) + this.X) & 0xffff;
     }
 
     addrAbsoluteY() {
-        const lo = this.read(this.PC++);
-        const hi = this.read(this.PC++);
+        const lo = this.fetch();
+        const hi = this.fetch();
         const addr = ((hi << 8) | lo) + this.Y;
         if ((addr & 0xff00) !== (hi << 8)) {
             this.cycles++; // Page boundary crossing
@@ -688,20 +770,20 @@ export class MOS6510 {
     }
 
     addrAbsoluteYStore() {
-        const lo = this.read(this.PC++);
-        const hi = this.read(this.PC++);
+        const lo = this.fetch();
+        const hi = this.fetch();
         return (((hi << 8) | lo) + this.Y) & 0xffff;
     }
 
     addrIndirectX() {
-        const ptr = (this.read(this.PC++) + this.X) & 0xff;
+        const ptr = (this.fetch() + this.X) & 0xff;
         const lo = this.read(ptr);
         const hi = this.read((ptr + 1) & 0xff);
         return (hi << 8) | lo;
     }
 
     addrIndirectY() {
-        const ptr = this.read(this.PC++);
+        const ptr = this.fetch();
         const lo = this.read(ptr);
         const hi = this.read((ptr + 1) & 0xff);
         const addr = ((hi << 8) | lo) + this.Y;
@@ -713,7 +795,7 @@ export class MOS6510 {
     }
 
     addrIndirectYStore() {
-        const ptr = this.read(this.PC++);
+        const ptr = this.fetch();
         const lo = this.read(ptr);
         const hi = this.read((ptr + 1) & 0xff);
         return (((hi << 8) | lo) + this.Y) & 0xffff;
@@ -722,7 +804,7 @@ export class MOS6510 {
     // Instructions
 
     brk() {
-        this.PC++;
+        this.PC = (this.PC + 1) & 0xffff;
         this.push((this.PC >> 8) & 0xff);
         this.push(this.PC & 0xff);
         this.push(this.P | FLAG_B | 0x20);
@@ -732,10 +814,11 @@ export class MOS6510 {
     }
 
     jsr() {
-        const lo = this.read(this.PC++);
-        const hi = this.read(this.PC++);
-        this.push(((this.PC - 1) >> 8) & 0xff);
-        this.push((this.PC - 1) & 0xff);
+        const lo = this.fetch();
+        const hi = this.fetch();
+        const ret = (this.PC - 1) & 0xffff;
+        this.push((ret >> 8) & 0xff);
+        this.push(ret & 0xff);
         this.PC = (hi << 8) | lo;
         this.cycles += 6;
     }
@@ -743,7 +826,7 @@ export class MOS6510 {
     rts() {
         const lo = this.pop();
         const hi = this.pop();
-        this.PC = ((hi << 8) | lo) + 1;
+        this.PC = (((hi << 8) | lo) + 1) & 0xffff;
         this.cycles += 6;
     }
 
@@ -756,8 +839,8 @@ export class MOS6510 {
     }
 
     jmpIndirect() {
-        const ptrLo = this.read(this.PC++);
-        const ptrHi = this.read(this.PC++);
+        const ptrLo = this.fetch();
+        const ptrHi = this.fetch();
         const ptr = (ptrHi << 8) | ptrLo;
         // 6502 bug: wrap within page
         const lo = this.read(ptr);
@@ -772,12 +855,14 @@ export class MOS6510 {
     }
 
     plp() {
+        const wasI = (this.P & FLAG_I) !== 0;
         this.P = (this.pop() | 0x20) & ~FLAG_B;
+        if (wasI && !(this.P & FLAG_I)) this.irqDelay = true;
         this.cycles += 4;
     }
 
     branch(condition) {
-        const offset = this.read(this.PC++);
+        const offset = this.fetch();
         if (condition) {
             const oldPC = this.PC;
             this.PC = (this.PC + (offset < 128 ? offset : offset - 256)) & 0xffff;
@@ -813,7 +898,10 @@ export class MOS6510 {
     }
 
     adc(addr) {
-        const value = this.read(addr);
+        this.adcValue(this.read(addr));
+    }
+
+    adcValue(value) {
         const carry = (this.P & FLAG_C) ? 1 : 0;
 
         if (this.P & FLAG_D) {
@@ -841,7 +929,10 @@ export class MOS6510 {
     }
 
     sbc(addr) {
-        const value = this.read(addr);
+        this.sbcValue(this.read(addr));
+    }
+
+    sbcValue(value) {
         const carry = (this.P & FLAG_C) ? 0 : 1;
 
         if (this.P & FLAG_D) {
@@ -980,7 +1071,7 @@ export class MOS6510 {
         this.write(addr, original);  // RMW dummy write
         const value = (original + 1) & 0xff;
         this.write(addr, value);
-        this.sbc(addr);
+        this.sbcValue(value);
     }
 
     slo(addr) {
@@ -1022,6 +1113,6 @@ export class MOS6510 {
         if (original & 0x01) this.P |= FLAG_C;
         const value = (original >> 1) | carry;
         this.write(addr, value);
-        this.adc(addr);
+        this.adcValue(value);
     }
 }

@@ -1,15 +1,21 @@
-; Smooth Vertical Scrolling - Star Wars Style
-; Yellow text on black, scrolling upward
-;
-; Text lines: first byte = screen offset, then text, then $00 terminator
-; Blank lines indicated by $FF marker (no text data needed)
-; End of all lines marked by $FE
+; == Smooth vertical scrolling ==
+; Yellow text on black rolls up the screen, like the opening of a space
+; film. Bits 0-2 of $D011 slide the picture 0-7 pixels down, as $D016
+; does across. Counting them down moves the text up a pixel a frame;
+; at the end of each count the whole screen moves up a row in memory
+; and the next line of text is drawn at the bottom.
 
     ORG $C000       ; Free RAM BASIC never uses: SYS 49152 runs it
 
-; Zero-page pointer (required for indirect indexed addressing)
+; == A pointer in the zero page ==
+; LDA (LINEPTR),Y reads from the address stored at LINEPTR and
+; LINEPTR+1, plus Y: indirect indexed addressing. The pointer must be
+; in the zero page, $00-$FF; $FB-$FE are spare there for programs.
 LINEPTR = $FB       ; 2-byte pointer at $FB/$FC
 
+; == Leaving BASIC as it was ==
+; This program returns to BASIC when the text has gone, so it keeps
+; the interrupt vector and $D011 to put back at the end.
     SEI             ; Disable interrupts
 
     LDA $0314
@@ -29,7 +35,7 @@ LINEPTR = $FB       ; 2-byte pointer at $FB/$FC
     LDA #$FF
     STA $D019       ; Acknowledge all VIC-II interrupt flags
 
-    ; Set colors FIRST - black background and border
+    ; Set colours FIRST - black background and border
     ; (so screen clear appears on black, not blue)
     LDA #$00
     STA $D021       ; Black background
@@ -46,7 +52,7 @@ CLR:
     INX
     BNE CLR
 
-    ; Set all color RAM to yellow ($07)
+    ; Set all colour RAM to yellow ($07)
     LDA #$07        ; Yellow
     LDX #$00
 SETCOL:
@@ -56,6 +62,7 @@ SETCOL:
     STA $DAE8,X
     INX
     BNE SETCOL
+; TRY: another colour in place of the yellow $07 above, $01 for white.
 
     ; Set up raster IRQ at bottom of screen
     LDA #$FC
@@ -86,7 +93,8 @@ SETCOL:
 
     CLI
 
-    ; Wait loop - runs until done scrolling
+; NOTE: from here the interrupt does all the work. The program only
+; waits for it to set DONE, and then tidies up.
 WAIT:
     LDA DONE
     BEQ WAIT
@@ -118,17 +126,15 @@ IRQ:
     LDA #$07
     STA YSCROLL
 
-    ; Update scroll register IMMEDIATELY
-    ; This ensures the next frame starts with the correct scroll position
-    ; even if the memory move takes a long time
+; NOTE: the scroll goes back to 7 before the rows move. Moving all 24
+; rows takes most of a frame, and the next frame must start with the new
+; scroll already in place.
     LDA $D011
     AND #$F8
     ORA YSCROLL
     STA $D011
 
     ; Shift entire screen up by one row
-    ; This takes a long time (~13k cycles) but since we updated
-    ; the scroll register first, the display will be stable
     LDX #$00
 SHIFT1:
     LDA $0428,X
@@ -167,6 +173,9 @@ UPDATEREG:
     ORA YSCROLL
     STA $D011
 
+; NOTE: JMP $EA81 only restores the registers and returns from the
+; interrupt. The Raster Interrupt sample's $EA31 also reads the
+; keyboard and blinks the cursor, which nothing needs here.
 ACKIRQ:
     LDA #$01
     STA $D019       ; Acknowledge raster interrupt
@@ -228,6 +237,8 @@ COPYLOOP:
     INY
     BNE COPYLOOP    ; Always branches
 
+; NOTE: a 16-bit pointer moves on in two steps. ADC adds Y to the low
+; byte, and if that carries past $FF, INC adds 1 to the high byte.
 LINEDONE:
     ; Advance pointer past this line
     INY             ; Skip the zero terminator
@@ -254,9 +265,12 @@ OLDIRQ:
 OLDCTRL:
     BYTE $00
 
-; Text lines - format: offset, text bytes, $00 terminator
-; $FF = blank line, $FE = end of all lines
-; Screen codes: A=$01, B=$02, etc. Space=$20, 0-9=$30-$39
+; == The text ==
+; Each line is its first column on the screen, the text in screen
+; codes, then $00. A $FF on its own is a blank line, and $FE ends the
+; text. Screen codes: A=$01, B=$02 ... Z=$1A, space=$20, 0-9=$30-$39.
+; TRY: write a line of your own: its column, its letters in screen
+; codes, then $00.
 
 LINES:
     ; "A LONG TIME AGO IN A GALAXY FAR FAR AWAY" (40 chars, offset 0)

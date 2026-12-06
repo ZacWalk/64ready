@@ -1,0 +1,652 @@
+//
+// @fileoverview LOAD mode: the visitor's own disks, tapes, programs and
+// cartridges
+// @module lab/load-mode
+//
+// Nothing is uploaded: files are read in the browser and kept on the
+// visitor's shelf (media-shelf.js). Disks and tapes go into the virtual
+// drive 8 (emulator/virtual-drive.js), which answers the KERNAL's own LOAD,
+// SAVE and directory. So running a file types LOAD"NAME",8,1 and RUN into a
+// freshly started C64, as on a real one, while the drive works at warp
+// speed. A program file on its own goes into the drive on a disk made for
+// it. A cartridge plugs in and restarts the C64. The disk left in the drive
+// is put back on the next visit, with whatever programs saved on it.
+//
+
+import { rom_chars } from '../emulator/roms.js';
+import { PALETTE } from '../emulator/vic-ii.js';
+import { ChipModel } from '../emulator/sid.js';
+import { D64Image, T64Image, parseP00, detectMedia } from '../emulator/disk-image.js';
+import { unzip } from '../emulator/archive.js';
+import { downloadBlob, storage } from './files.js';
+
+const BASIC_START = 0x0801;
+// The shelf id of the disk left in the drive, put back on the next visit.
+const DRIVE_PREFERENCE = 'turbo8bit.drive';
+const WARP_PREFERENCE = 'turbo8bit.warp';
+const KIND_NAMES = { d64: 'Disk', t64: 'Tape', prg: 'Program', p00: 'Program', crt: 'Cartridge' };
+// What a .zip holding several things inserts, best first.
+const INSERT_ORDER = ['d64', 't64', 'crt', 'prg', 'p00'];
+// A modified disk is written back to the shelf after this quiet spell.
+const SAVE_DELAY_MS = 800;
+
+//
+// The screen code a PETSCII character shows as, in the C64's upper case and
+// graphics character set. Control characters show reversed, as they do
+// inside quotes.
+//
+export function petsciiToScreenCode(code) {
+    if (code < 0x20) return code + 0x80;
+    if (code < 0x40) return code;
+    if (code < 0x60) return code - 0x40;
+    if (code < 0x80) return code - 0x20;
+    if (code < 0xA0) return code + 0x40;
+    if (code < 0xC0) return code - 0x40;
+    if (code === 0xFF) return 0x5E;
+    return code - 0x80;
+}
+
+//
+// The lines of a BASIC program file (a directory from LOAD"$",8), each as
+// its line number and its bytes.
+//
+export function programLines(prg) {
+    const lines = [];
+    let offset = 2;
+    while (offset + 4 <= prg.length) {
+        if ((prg[offset] | prg[offset + 1]) === 0) break;
+        const number = prg[offset + 2] | (prg[offset + 3] << 8);
+        let end = offset + 4;
+        while (end < prg.length && prg[end] !== 0) end++;
+        lines.push({ number, text: prg.slice(offset + 4, end) });
+        offset = end + 1;
+    }
+    return lines;
+}
+
+//
+// How LIST shows a line: the screen codes of its characters. RVS ON
+// reverses what follows outside quotes; inside quotes control characters
+// are shown, reversed, rather than obeyed.
+//
+export function listedScreenCodes({ number, text }) {
+    const bytes = [...`${number} `].map(ch => ch.charCodeAt(0)).concat([...text]);
+    const codes = [];
+    let quoted = false;
+    let reverse = false;
+    for (const byte of bytes) {
+        if (byte === 0x22) quoted = !quoted;
+        else if (!quoted && byte === 0x12) { reverse = true; continue; }
+        else if (!quoted && byte === 0x92) { reverse = false; continue; }
+        else if (!quoted && (byte < 0x20 || (byte >= 0x80 && byte < 0xA0))) continue;
+        const code = petsciiToScreenCode(byte);
+        codes.push(reverse ? code ^ 0x80 : code);
+    }
+    return codes;
+}
+
+//
+// A name the visitor can see typed into LOAD"...": characters that cannot
+// be typed safely inside quotes become ?, the 1541's one-character wildcard.
+//
+export function typedFileName(nameBytes) {
+    return [...nameBytes].map(byte => (byte >= 0x20 && byte < 0x60 && byte !== 0x22)
+        ? String.fromCharCode(byte) : '?').join('');
+}
+
+// A PC file name as a C64 file name: upper case, at most 16 characters.
+function c64Name(fileName) {
+    const base = fileName.replace(/\.[^.]*$/, '').toUpperCase().replace(/[^A-Z0-9 !#$%&'()*+,\-./:;<=>?@[\]]/g, '-');
+    return Uint8Array.from((base || 'PROGRAM').slice(0, 16), ch => ch.charCodeAt(0));
+}
+
+function drawScreenCodes(canvas, codes, foreground, background) {
+    canvas.width = Math.max(1, codes.length) * 8;
+    canvas.height = 8;
+    canvas.style.setProperty('--chars', codes.length);
+    const context = canvas.getContext('2d');
+    const pixels = context.createImageData(canvas.width, 8);
+    const ink = PALETTE[foreground];
+    const paper = PALETTE[background];
+    codes.forEach((code, column) => {
+        for (let row = 0; row < 8; row++) {
+            const bits = rom_chars[code * 8 + row];
+            for (let x = 0; x < 8; x++) {
+                const rgb = (bits >> (7 - x)) & 1 ? ink : paper;
+                const i = (row * canvas.width + column * 8 + x) * 4;
+                pixels.data[i] = rgb >> 16;
+                pixels.data[i + 1] = (rgb >> 8) & 0xFF;
+                pixels.data[i + 2] = rgb & 0xFF;
+                pixels.data[i + 3] = 255;
+            }
+        }
+    });
+    context.putImageData(pixels, 0, 0);
+}
+
+const screenText = codes => codes.map(code => {
+    const c = code & 0x7F;
+    if (c === 0) return '@';
+    if (c <= 26) return String.fromCharCode(64 + c);
+    if (c >= 32 && c < 64) return String.fromCharCode(c);
+    return '·';
+}).join('');
+
+//
+// @param {Object} options
+// @param {C64Emulator} options.emulator
+// @param {VirtualDrive} options.drive - Drive 8, already attached
+// @param {MediaShelf} options.shelf
+// @param {HTMLElement} options.status
+// @param {HTMLElement} options.root - The emulator element (gets drive-busy)
+// @param {Function} options.$ - Look an element up by id
+// @param {string} [options.demoDiskUrl] - The built-in 64READY disk
+//
+export function createLoadMode({
+    emulator, drive, shelf, status, root, $, demoDiskUrl = null,
+    showScreen = () => {}, focusScreen = () => {}
+}) {
+    const say = message => { status.textContent = message; };
+    const driveCard = $('driveCard');
+    const directoryList = $('directoryList');
+    const driveNote = $('driveNote');
+    const driveTitle = $('driveTitle');
+    const driveBadge = $('driveBadge');
+    const cartCard = $('cartCard');
+    const cartInfo = $('cartInfo');
+    const shelfList = $('shelfList');
+    const shelfNote = $('shelfNote');
+    const drop = $('loadDrop');
+    const picker = $('loadPicker');
+
+    // What is in the drive: its shelf id (null for the built-in disk until
+    // something is saved on it) and a name for downloads.
+    let inDrive = null;
+    let runRequest = 0;
+    let saveTimer = null;
+    let warp = storage.get(WARP_PREFERENCE) !== 'off';
+
+    // ---- The drive ----
+
+    // The drive is busy while bytes cross the bus (drive.activity counts
+    // them), and for a few frames after, so warp speed does not stutter
+    // between one file and the next. Its light also shows a file open.
+    const QUIET_FRAMES = 8;
+    let lastActivity = drive.activity;
+    let quietFrames = QUIET_FRAMES;
+    const driveBusy = () => quietFrames < QUIET_FRAMES;
+    emulator.autoWarp = () => warp && driveBusy();
+    emulator.onFrame(frames => {
+        if (drive.activity !== lastActivity) {
+            lastActivity = drive.activity;
+            quietFrames = 0;
+        } else {
+            quietFrames = Math.min(QUIET_FRAMES, quietFrames + frames);
+        }
+        root.classList.toggle('drive-busy', driveBusy() || drive.ledOn);
+    });
+
+    drive.onChange = () => {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(saveDisk, SAVE_DELAY_MS);
+        renderDirectory();
+    };
+
+    // Programs saved to a disk stay on it: write it back to the shelf. A disk
+    // made for a program file, or the built-in disk, becomes a disk of the
+    // visitor's own the first time something is saved on it.
+    async function saveDisk() {
+        if (!inDrive || drive.image?.kind !== 'd64') return;
+        const bytes = drive.image.toBytes();
+        if (inDrive.id !== null && inDrive.kind === 'd64') {
+            await shelf.update(inDrive.id, bytes).catch(() => {});
+            return;
+        }
+        const name = `${inDrive.name.replace(/\.[^.]*$/, '')}.d64`;
+        const id = await shelf.add({ name, kind: 'd64', bytes });
+        inDrive = { name, kind: 'd64', id };
+        if (id !== null) storage.set(DRIVE_PREFERENCE, String(id));
+        renderDirectory();
+        renderShelf();
+    }
+
+    function mount(image, { name, kind, id = null, readOnly = false }) {
+        drive.mount(image, { readOnly });
+        inDrive = { name, kind, id };
+        if (id !== null) storage.set(DRIVE_PREFERENCE, String(id));
+        renderDirectory();
+        renderShelf();
+    }
+
+    function renderDirectory() {
+        const image = drive.image;
+        driveCard.hidden = !image;
+        driveBadge.hidden = !image;
+        if (!image) {
+            directoryList.replaceChildren();
+            return;
+        }
+        driveTitle.lastChild.textContent = `Drive 8: ${inDrive?.name ?? 'disk'}`;
+        const entries = image.directory();
+        const lines = programLines(image.directoryProgram());
+        const rows = lines.map((line, index) => {
+            const entry = index > 0 && index <= entries.length ? entries[index - 1] : null;
+            return directoryRow(line, entry, index === 0);
+        });
+        directoryList.replaceChildren(...rows);
+        const download = driveCard.querySelector('[data-drive-action="download"]');
+        download.hidden = image.kind !== 'd64';
+        driveNote.textContent = image.kind === 't64'
+            ? 'A tape image, read through the disk drive. Programs cannot save to it.' : '';
+    }
+
+    function directoryRow(line, entry, header) {
+        const item = document.createElement('li');
+        item.className = 'dir-entry';
+        const codes = listedScreenCodes(line);
+        const canvas = document.createElement('canvas');
+        canvas.className = 'dir-line';
+        canvas.setAttribute('aria-hidden', 'true');
+        drawScreenCodes(canvas, codes, 14, 6);
+        const text = document.createElement('span');
+        text.className = 'visually-hidden';
+        text.textContent = header ? `Disk name: ${screenText(codes)}` : screenText(codes);
+        item.append(canvas, text);
+        if (entry && entry.type === 'PRG' && entry.closed !== false) {
+            const actions = document.createElement('span');
+            actions.className = 'dir-actions';
+            const label = entry.text ?? screenText(codes);
+            if (entry.loadAddress === BASIC_START) {
+                actions.append(actionButton('▶ Run', `Run ${label}: LOAD it with ,8,1 then RUN`, 'go',
+                    () => runFile(entry)));
+            }
+            actions.append(actionButton('Load', `LOAD ${label} with ,8,1 and leave it in memory`, '',
+                () => runFile(entry, { start: false })));
+            item.append(actions);
+        }
+        return item;
+    }
+
+    function actionButton(label, title, className, action) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.title = title;
+        if (className) button.className = className;
+        button.addEventListener('click', action);
+        return button;
+    }
+
+    //
+    // Type LOAD on a fresh C64, then RUN it: a BASIC program, or a machine
+    // code program with a SYS line in BASIC, which is what most disks hold.
+    // @param {Object|null} entry - A directory entry, or null for "*"
+    //
+    async function runFile(entry, { start = true } = {}) {
+        if (!drive.image) return;
+        const request = ++runRequest;
+        const name = entry ? typedFileName(entry.name) : '*';
+        say(`Loading ${entry?.text ?? 'the first program'}...`);
+        try {
+            await emulator.resetToBasic({ fast: true });
+            if (request !== runRequest) return;
+            emulator.takenOver = true;
+            const loadAddress = entry?.loadAddress ?? BASIC_START;
+            const followUp = !start ? ''
+                : loadAddress === BASIC_START || !entry ? 'RUN\n' : `SYS ${loadAddress}\n`;
+            // RUN waits in the keyboard buffer while LOAD works, as when
+            // typed ahead on a real C64.
+            emulator.typeText(`LOAD"${name}",8,1\n${followUp}`);
+            say(start ? '' : loadAddress === BASIC_START
+                ? 'Loading into BASIC memory. Type RUN to start it, or LIST to read it.'
+                : `Loading at $${loadAddress.toString(16).toUpperCase().padStart(4, '0')}. ` +
+                  `Type SYS ${loadAddress} to start it, if it is machine code.`);
+            showScreen();
+            focusScreen();
+        } catch (error) {
+            if (request !== runRequest) return;
+            console.error('Could not load from the disk:', error);
+            say(error.message);
+        }
+    }
+
+    async function showDirectoryOnScreen() {
+        const request = ++runRequest;
+        try {
+            if (emulator.takenOver || emulator.machine.cartridge) await emulator.resetToBasic({ fast: true });
+            else await emulator.whenBasicReady();
+            if (request !== runRequest) return;
+            emulator.typeText('LOAD"$",8\nLIST\n');
+            showScreen();
+            focusScreen();
+        } catch (error) {
+            if (request !== runRequest) return;
+            say(error.message);
+        }
+    }
+
+    driveCard.addEventListener('click', event => {
+        const action = event.target.closest('[data-drive-action]')?.dataset.driveAction;
+        if (action === 'runFirst') runFile(null);
+        else if (action === 'directory') showDirectoryOnScreen();
+        else if (action === 'download' && drive.image?.kind === 'd64') {
+            const base = (inDrive?.name ?? 'disk').replace(/\.[^.]*$/, '');
+            downloadBlob(new Blob([drive.image.toBytes()], { type: 'application/octet-stream' }), `${base}.d64`);
+            say(`Saved ${base}.d64: it opens in other C64 emulators too.`);
+        } else if (action === 'eject') {
+            drive.eject();
+            inDrive = null;
+            storage.remove(DRIVE_PREFERENCE);
+            renderDirectory();
+            renderShelf();
+            say('The drive is empty.');
+        }
+    });
+
+    // ---- The cartridge port ----
+
+    // CRT headers usually name the hardware ("EasyFlash") or nothing at all,
+    // so the file's own name is the better title.
+    let cartName = '';
+    let cartId = null;
+
+    function renderCartridge() {
+        const cartridge = emulator.machine.cartridge;
+        cartCard.hidden = !cartridge;
+        if (!cartridge) {
+            cartName = '';
+            cartId = null;
+            return;
+        }
+        const info = emulator.machine.getCartridgeInfo?.() ?? {};
+        const name = cartName || info.name?.trim() || 'Cartridge';
+        $('cartTitle').textContent = `Cartridge: ${name}`;
+        cartInfo.textContent = [
+            info.typeName,
+            info.bankCount > 1 ? `${info.bankCount} banks` : '',
+            info.totalSize ? `${Math.round(info.totalSize / 1024)} KB` : ''
+        ].filter(Boolean).join(' · ');
+    }
+    emulator.onMachineReset(renderCartridge);
+
+    cartCard.addEventListener('click', event => {
+        const action = event.target.closest('[data-cart-action]')?.dataset.cartAction;
+        if (action === 'reset') {
+            emulator.reset({ keepCartridge: true });
+            emulator.takenOver = true;
+            focusScreen();
+        } else if (action === 'eject') {
+            emulator.reset();
+            renderShelf();
+            say('The cartridge is out. The C64 restarts into BASIC.');
+        }
+    });
+
+    function plugIn(bytes, name, id) {
+        cartName = name.replace(/\.crt$/i, '');
+        emulator.loadCrtFile(bytes, name);
+        cartId = id;
+        emulator.takenOver = true;
+        renderCartridge();
+        showScreen();
+        focusScreen();
+    }
+
+    // ---- Inserting files ----
+
+    //
+    // Put a file where it belongs: a disk or tape in the drive, a program on
+    // a disk of its own, a cartridge in the port. With autostart, run it.
+    // @returns {Promise<boolean>} Whether anything was inserted
+    //
+    async function insert(name, bytes, { autostart = false, id = undefined } = {}) {
+        const kind = detectMedia(name, bytes);
+        if (kind === 'zip') return insertArchive(name, bytes, { autostart });
+        if (!kind) {
+            say(`${name} is not a disk, tape, program or cartridge this C64 can use.`);
+            return false;
+        }
+        if (id === undefined) id = await shelf.add({ name, kind, bytes });
+        if (kind === 'crt') {
+            plugIn(bytes, name, id);
+            say(`${name} is plugged in.`);
+            renderShelf();
+            return true;
+        }
+        if (kind === 'prg' || kind === 'p00') {
+            const program = kind === 'p00' ? parseP00(bytes) : { nameBytes: c64Name(name), prg: bytes };
+            if (!program?.prg || program.prg.length < 3) {
+                say(`${name} has no program in it.`);
+                return false;
+            }
+            const disk = D64Image.blank(c64Name(name), '64');
+            disk.writeFile(program.nameBytes, program.prg, 'PRG');
+            mount(disk, { name, kind: 'prg', id: null });
+            inDrive.id = id;
+            if (autostart) await runFile(disk.directory()[0]);
+            else say(`${name} is in the drive, on a disk of its own.`);
+            return true;
+        }
+        const image = kind === 't64' ? T64Image.fromBytes(bytes) : D64Image.fromBytes(bytes);
+        mount(image, { name, kind, id, readOnly: kind === 't64' });
+        if (autostart) await runFile(null);
+        else say(`${name} is in drive 8. Run a program from its directory.`);
+        return true;
+    }
+
+    async function insertArchive(name, bytes, options) {
+        let entries;
+        try {
+            entries = await unzip(bytes);
+        } catch (error) {
+            say(`Could not open ${name}: ${error.message}`);
+            return false;
+        }
+        const usable = entries
+            .map(entry => ({ ...entry, name: entry.name.split('/').pop(), kind: detectMedia(entry.name, entry.bytes) }))
+            .filter(entry => entry.kind && entry.kind !== 'zip')
+            .sort((a, b) => INSERT_ORDER.indexOf(a.kind) - INSERT_ORDER.indexOf(b.kind));
+        if (usable.length === 0) {
+            say(`${name} holds no disks, tapes, programs or cartridges.`);
+            return false;
+        }
+        // Everything usable goes on the shelf; the best goes in.
+        for (const entry of usable.slice(1)) await shelf.add(entry);
+        const [first] = usable;
+        return insert(first.name, first.bytes, options);
+    }
+
+    //
+    // Files from a drop or the file picker.
+    //
+    async function insertFiles(files, { autostart = false } = {}) {
+        let inserted = false;
+        for (const file of files) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            try {
+                if (!inserted) {
+                    inserted = await insert(file.name, bytes, { autostart });
+                } else {
+                    const kind = detectMedia(file.name, bytes);
+                    if (kind && kind !== 'zip') await shelf.add({ name: file.name, kind, bytes });
+                }
+            } catch (error) {
+                console.error(`Could not insert ${file.name}:`, error);
+                say(`Could not use ${file.name}: ${error.message}`);
+            }
+        }
+        renderShelf();
+        return inserted;
+    }
+
+    $('loadOpen').addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => {
+        const files = [...picker.files];
+        picker.value = '';
+        if (files.length) insertFiles(files);
+    });
+    drop.addEventListener('dragover', event => {
+        if (![...(event.dataTransfer?.types ?? [])].includes('Files')) return;
+        event.preventDefault();
+        drop.classList.add('drag-over');
+    });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag-over'));
+    drop.addEventListener('drop', event => {
+        event.preventDefault();
+        drop.classList.remove('drag-over');
+        insertFiles([...event.dataTransfer.files]);
+    });
+
+    // ---- The shelf ----
+
+    async function renderShelf() {
+        const items = await shelf.list();
+        const current = new Set([inDrive?.id, cartId].filter(id => id != null));
+        const rows = [];
+        if (demoDiskUrl) rows.push(shelfRow({ id: 'demo', name: '64READY.D64', kind: 'd64', builtIn: true }, current));
+        for (const item of items) rows.push(shelfRow(item, current));
+        shelfList.replaceChildren(...rows);
+        shelfNote.textContent = !shelf.available
+            ? 'This browser is not keeping files, so the shelf is empty after you leave.'
+            : items.length ? '' : 'Files you open stay here, in this browser, so you can come back to them.';
+    }
+
+    function shelfRow(item, current) {
+        const row = document.createElement('li');
+        row.className = 'shelf-item';
+        const isCurrent = item.builtIn ? inDrive?.kind === 'demo' : current.has(item.id);
+        row.classList.toggle('current', isCurrent);
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'shelf-open';
+        open.title = item.kind === 'crt' ? `Plug ${item.name} in` : `Put ${item.name} in the drive`;
+        const name = document.createElement('span');
+        name.className = 'shelf-name';
+        name.textContent = item.name;
+        const kind = document.createElement('span');
+        kind.className = 'shelf-kind';
+        kind.textContent = item.builtIn ? 'Disk · the site\'s games and BASIC programs'
+            : `${KIND_NAMES[item.kind] ?? item.kind}${item.size ? ` · ${Math.ceil(item.size / 1024)} KB` : ''}`;
+        open.append(name, kind);
+        open.addEventListener('click', () => (item.builtIn ? insertDemoDisk() : reopen(item.id)));
+        row.append(open);
+        if (!item.builtIn) {
+            const forget = document.createElement('button');
+            forget.type = 'button';
+            forget.className = 'shelf-forget';
+            forget.textContent = '✕';
+            forget.title = `Forget ${item.name}`;
+            forget.setAttribute('aria-label', `Forget ${item.name}`);
+            forget.addEventListener('click', async () => {
+                await shelf.remove(item.id).catch(() => {});
+                renderShelf();
+            });
+            row.append(forget);
+        }
+        return row;
+    }
+
+    async function reopen(id) {
+        const item = await shelf.get(id).catch(() => null);
+        if (!item) {
+            say('That file is no longer on the shelf.');
+            renderShelf();
+            return;
+        }
+        await shelf.touch(id).catch(() => {});
+        await insert(item.name, item.bytes, { id });
+        renderShelf();
+    }
+
+    async function insertDemoDisk() {
+        try {
+            const response = await fetch(demoDiskUrl);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            mount(D64Image.fromBytes(bytes), { name: '64ready.d64', kind: 'd64', id: null });
+            inDrive.kind = 'demo';
+            storage.remove(DRIVE_PREFERENCE);
+            say('The 64READY disk is in drive 8: its games and BASIC programs, ready to load.');
+            renderShelf();
+        } catch (error) {
+            console.error('Could not fetch the 64READY disk:', error);
+            say('Could not fetch the 64READY disk. Please try again.');
+        }
+    }
+
+    // ---- Machine settings ----
+
+    const videoButtons = [...document.querySelectorAll('[data-video]')];
+    const sidButtons = [...document.querySelectorAll('[data-sid]')];
+    const warpBox = $('warpLoading');
+
+    function renderSettings() {
+        const ntsc = emulator.machine.videoStandard === 'ntsc';
+        for (const button of videoButtons) {
+            button.setAttribute('aria-pressed', String((button.dataset.video === 'ntsc') === ntsc));
+            if (button.dataset.video === 'ntsc') button.disabled = !emulator.machine.setVideoStandard;
+        }
+        const model = emulator.machine.sid.getChipModel() === ChipModel.MOS8580 ? '8580' : '6581';
+        for (const button of sidButtons) button.setAttribute('aria-pressed', String(button.dataset.sid === model));
+        warpBox.checked = warp;
+    }
+
+    for (const button of videoButtons) {
+        button.addEventListener('click', () => {
+            const standard = button.dataset.video;
+            if (!emulator.machine.setVideoStandard || emulator.machine.videoStandard === standard) return;
+            emulator.machine.setVideoStandard(standard);
+            // The KERNAL works out PAL or NTSC as it starts.
+            emulator.reset({ keepCartridge: !!emulator.machine.cartridge });
+            say(`The C64 restarted as a${standard === 'ntsc' ? 'n NTSC' : ' PAL'} machine.`);
+            renderSettings();
+        });
+    }
+    for (const button of sidButtons) {
+        button.addEventListener('click', () => {
+            emulator.machine.sid.setChipModel(button.dataset.sid === '8580' ? ChipModel.MOS8580 : ChipModel.MOS6581);
+            renderSettings();
+        });
+    }
+    warpBox.addEventListener('change', () => {
+        warp = warpBox.checked;
+        storage.set(WARP_PREFERENCE, warp ? 'on' : 'off');
+    });
+
+    // ---- Opening ----
+
+    // The disk left in the drive last time goes back in.
+    async function init() {
+        renderSettings();
+        renderCartridge();
+        const id = Number(storage.get(DRIVE_PREFERENCE));
+        if (id && shelf.available) {
+            const item = await shelf.get(id).catch(() => null);
+            if (item && (item.kind === 'd64' || item.kind === 't64')) {
+                try {
+                    const image = item.kind === 't64' ? T64Image.fromBytes(item.bytes) : D64Image.fromBytes(item.bytes);
+                    mount(image, { name: item.name, kind: item.kind, id, readOnly: item.kind === 't64' });
+                } catch {
+                    storage.remove(DRIVE_PREFERENCE);
+                }
+            }
+        }
+        renderDirectory();
+        await renderShelf();
+    }
+
+    return {
+        name: 'load',
+        editor: null,
+        init,
+        insert,
+        insertFiles,
+        runFile,
+        activate() {
+            renderSettings();
+            renderCartridge();
+            renderShelf();
+        },
+        deactivate() {}
+    };
+}

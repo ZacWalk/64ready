@@ -1,16 +1,16 @@
 {
   "examples": [
     {
-      "id": "alien-armada",
-      "title": "Alien Armada",
+      "id": "nishikado",
+      "title": "Nishikado",
       "category": "Games",
-      "file": "alien-armada.asm",
-      "style": "Space Invaders, 1978",
-      "summary": "Hold back a marching armada before it lands. Hide behind the shields, and pick off the mystery ship for a bonus.",
-      "controls": "Left and right move your base. Fire shoots.",
+      "file": "nishikado.asm",
+      "style": "Fixed-screen arcade shooter",
+      "summary": "Hold back a marching armada with twin rapid shots before it lands. Hide behind the shields, and pick off the mystery ship for a bonus.",
+      "controls": "Left and right move your base. Fire shoots (up to two shots in the air at once).",
       "highlights": [
-        "The armada is made of characters, so it moves a whole character, 8 pixels, at a time.",
-        "A shot hits when the screen cell under its tip holds an alien character.",
+        "The armada is made of characters, so it moves a whole character, 8 pixels, at a time, and its fastest sprint is saved for higher waves.",
+        "Two player shot sprites share the hardware sprite slots with the bombs and mystery ship.",
         "The score adds up in decimal, using the 6502's BCD mode (SED)."
       ],
       "tryThis": [
@@ -23,9 +23,9 @@
       "title": "Rockfall",
       "category": "Games",
       "file": "rockfall.asm",
-      "style": "Boulder Dash, 1984",
+      "style": "Cave-digging puzzle-action",
       "summary": "Dig through four caves, grab enough gems to open the exit and get out before time runs out. Boulders fall, fireflies roam.",
-      "controls": "Move to dig. Hold fire and push a direction to grab without stepping.",
+      "controls": "Move to dig. Hold fire and push a direction to grab without stepping. RUN/STOP restarts a trapped cave.",
       "highlights": [
         "The screen is the map: the caves live in screen memory and nowhere else.",
         "Every tile that moves has bit 7 set, so one BMI finds it and a jump table moves it.",
@@ -37,31 +37,49 @@
       ]
     },
     {
-      "id": "jumpin-jo",
-      "title": "Jumpin' Jo",
+      "id": "shigeru",
+      "title": "Shigeru",
       "category": "Games",
-      "file": "jumpin-jo.asm",
-      "style": "Super Mario Bros. and The Great Giana Sisters, 1985-87",
-      "summary": "Run and jump across two smoothly scrolling levels. Stomp the bugs, bash blocks for gems and reach the flag.",
-      "controls": "Left and right run. Up or fire jumps; hold it to jump higher.",
+      "file": "shigeru.asm",
+      "style": "Side-scrolling obstacle runner",
+      "summary": "Guide the Karaja martial artist across three continuously scrolling Japanese trails — Kyoto Grove, Edo Twilight and Fuji Sunset — leaping rolling cedar logs, flaming braziers and pits, swinging on temple ropes over koi rivers, stepping across closed river kappas and gathering sacred relics before time runs out.",
+      "controls": "Left and right run. Up or fire jumps and vaults off swinging temple ropes (down drops straight off). Step on river kappas while their jaws are closed.",
       "highlights": [
-        "Smooth scrolling: $D016 slides the screen, and an unrolled loop shifts it every 8 pixels.",
-        "A raster split keeps the status line still above the scrolling level.",
-        "Speeds in 1/256ths of a pixel make the jumps rise and fall smoothly."
+        "Continuous smooth scrolling: $D016 slides the screen 0–7 pixels, and an unrolled loop shifts rows 5–24 every 8 pixels while a four-part raster split switches ground and river colours at line 218 with zero colour-RAM scrolling.",
+        "Shares the Karaja martial artist as two stacked multicolour sprites (24x42) mirrored on demand with a 256-byte lookup table, leaving six hardware sprites for rolling logs, three-state snapping kappas, oni-spiders and a 48x42 swinging bamboo rope.",
+        "Fixed-point 8.8 jumping physics, coyote time, pendulum rope swinging and character-redefined flickering fire and river waves."
       ],
       "tryThis": [
-        "Build your own level in LEVELS.",
-        "Lower gravity: make GRAVITY smaller."
+        "Build your own trail in LEVELS (use V for swinging ropes, K for river kappas, O for rolling logs and F for flaming braziers).",
+        "Make rolling logs faster: change LOG_SPEED from 1 to 2."
       ]
     },
     {
-      "id": "zz1",
-      "title": "ZZ",
+      "id": "karaja",
+      "title": "Karaja",
       "category": "Games",
-      "file": "zz1.asm",
-      "style": "R-Type, 1987",
+      "file": "karaja.asm",
+      "style": "One-on-one martial arts",
+      "summary": "A sunset karate contest beneath Mt. Fuji, a pagoda and a lakeside Torii gate. Trade strikes, clashes, flying kicks and somersault backflips to score three points first and climb the belts.",
+      "controls": "Fire punches. Fire with towards kicks, up high-kicks, down sweeps, up+towards flying-kicks (2 pts), away backflips. Up blocks, down ducks.",
+      "highlights": [
+        "One raster interrupt paints the sunset sky and twilight bay across fourteen bands, then at row 15 sets the uncluttered grey arena floor and multiplexes all eight hardware sprites from the sky sun and crane to the two 2x2 (48x42) multicolour fighters below.",
+        "Seventeen martial-arts poses with grounded black shadows (plus live floor shadows during leaps) are stored facing right; MIRROR_P2_POSE mirrors the red fighter on demand using a 256-byte lookup table.",
+        "Moves live in a table with smooth knockback slides, height-matched impact flashes and belt-scaled opponent counterplay."
+      ],
+      "tryThis": [
+        "Face a black belt from the start: set START_BELT to 6.",
+        "Paint a different sky or floor in BAND_COLORS."
+      ]
+    },
+    {
+      "id": "rat72",
+      "title": "Rat72",
+      "category": "Games",
+      "file": "rat72.asm",
+      "style": "Side-scrolling shooter",
       "sid": "8580",
-      "summary": "The shooter from zacwalk.com on the C64: five stages back through the history of computing, each with waves of enemies, a boss and its own dark synth tune.",
+      "summary": "The shooter from zacwalk.com on the C64: five stages across five classic 1980s CPUs, each with retro home computers, a centipede-walking chip boss and its own dark synth tune.",
       "controls": "Fly in any direction. Hold fire to shoot; keep holding to charge the beam, then let go to fire it.",
       "highlights": [
         "The stages, enemies and bosses were drawn by the web game's own code, then fitted to the C64's characters and sprites.",
@@ -72,24 +90,6 @@
       "tryThis": [
         "More ships: change START_LIVES.",
         "Start at a later stage: change FIRST_STAGE (0-4)."
-      ]
-    },
-    {
-      "id": "dojo-duel",
-      "title": "Dojo Duel",
-      "category": "Games",
-      "file": "dojo-duel.asm",
-      "style": "International Karate, 1986",
-      "summary": "A karate contest at sunset. Block, duck and strike to score three points first, then face an opponent with a higher belt.",
-      "controls": "Fire punches. Fire with towards kicks, with up high-kicks, with down sweeps. Up blocks, down ducks.",
-      "highlights": [
-        "One raster interrupt runs 17 times a frame to paint the sunset a text row at a time.",
-        "The fighters facing left are made at the start by mirroring the sprites facing right.",
-        "Moves are rows in a table, and the opponent's skill comes from tables indexed by its belt."
-      ],
-      "tryThis": [
-        "Face a black belt from the start: set START_BELT to 6.",
-        "Paint a different sky in BAND_COLORS."
       ]
     }
   ]
